@@ -1,12 +1,13 @@
 FROM mcr.microsoft.com/dotnet/sdk:10.0 AS build
 WORKDIR /src
 
-COPY ["sekura/sekura.csproj", "sekura/"]
-RUN dotnet restore "sekura/sekura.csproj"
+COPY global.json ./
+COPY ["SekuraShare/SekuraShare.csproj", "SekuraShare/packages.lock.json", "SekuraShare/"]
+RUN dotnet restore --locked-mode "SekuraShare/SekuraShare.csproj"
 
-COPY . .
-WORKDIR "/src/sekura"
-RUN dotnet publish "sekura.csproj" -c Release -o /app/publish /p:UseAppHost=false
+COPY SekuraShare/ SekuraShare/
+WORKDIR "/src/SekuraShare"
+RUN dotnet publish "SekuraShare.csproj" --no-restore -c Release -o /app/publish /p:UseAppHost=false
 
 FROM mcr.microsoft.com/dotnet/aspnet:10.0 AS final
 WORKDIR /app
@@ -20,20 +21,12 @@ ENV ASPNETCORE_URLS=http://+:8080 \
 	Application__AuthenticationSlidingExpiration=true \
 	Kestrel__Endpoints__Http__Url=http://+:8080 \
 	Storage__Backend=sqlite \
-	SqliteStorage__ConnectionString="Data Source=/app/data/sekura.db" \
+	SqliteStorage__ConnectionString="Data Source=/app/data/sekurashare.db" \
 	SqliteStorage__ApplyMigrationsOnStartup=true \
 	SqlServerStorage__ConnectionString= \
 	SqlServerStorage__ApplyMigrationsOnStartup=true \
 	PostgresqlStorage__ConnectionString= \
 	PostgresqlStorage__ApplyMigrationsOnStartup=true \
-	AzureStorage__KeyVault__VaultUri= \
-	AzureStorage__KeyVault__TenantId= \
-	AzureStorage__KeyVault__ClientId= \
-	AzureStorage__KeyVault__ClientSecret= \
-	AzureStorage__KeyVault__SecretPrefix=sekura \
-	AzureStorage__TableAudit__ServiceSasUrl= \
-	AzureStorage__TableAudit__TableName=auditlogs \
-	AzureStorage__TableAudit__PartitionKey=audit \
 	AdminAuth__Username=admin \
 	AdminAuth__PasswordHash= \
 	LoginThrottle__FailedAttemptLimit=5 \
@@ -62,4 +55,4 @@ EXPOSE 8080
 COPY --from=build /app/publish .
 RUN mkdir -p /app/data && chown -R app:app /app/data
 USER app
-ENTRYPOINT ["dotnet", "sekura.dll"]
+ENTRYPOINT ["dotnet", "SekuraShare.dll"]

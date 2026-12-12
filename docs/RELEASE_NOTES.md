@@ -1,21 +1,33 @@
 # Release Notes
 
-## Unreleased
+## v0.8.0
 
-Database storage modernization work in progress for `sekura`.
+The application, solution and output assembly are now named SekuraShare. The runtime baseline is .NET 10.0.16 LTS.
+
+### Upgrade notes
+
+- Apply the `SecurityState` migration on SQLite, SQL Server and PostgreSQL before serving traffic if startup migrations are disabled. Keep replicas on the same release and database. Existing local sessions must sign in again. Account changes revoke local cookies on the next request.
+- Previously opened secure shares count as used. The first successful retrieval removes the stored secret and code hash, including when a browser password is still needed. Save the secret before closing the page. Information requests remain editable until expiry. Concurrent submissions from an older form receive HTTP 409.
+- Regenerate Docker launchers and protect the runtime env file. Replace `-SqliteContainerConnectionString` with the `SqliteStorage__ConnectionString` environment variable when launching. Delete old generated scripts and App Service settings artifacts containing secrets. Rotate any credentials that were exposed.
+- Update service commands to run `dotnet SekuraShare.dll`. The Compose service and image use `sekurashare`. Use `SEKURASHARE_PORT` to override the host port.
+- The new SQLite defaults are `App_Data/sekurashare.db` locally and `/app/data/sekurashare.db` in the Compose volume `sekurashare-data`. Stop the previous instance and back up the database. Set `SqliteStorage__ConnectionString` to the existing file and mount its volume at `/app/data` if using Docker, or restore a consistent backup to the new location. Starting with an empty volume creates a fresh database.
+- Keep the existing encryption passphrase and database settings. New secrets use ML-KEM-1024 with AES-256-GCM at rest. Older records remain readable. Upgrade all instances together and [apply the column migrations](../SekuraShare/CONFIGURATION.md#encryption-at-rest-and-upgrades) for SQL Server and PostgreSQL before new writes. The rename preserves migration IDs and the access-code hash format.
+- Azure Key Vault and Azure Table Storage support has ended. If you used that backend, let outstanding links expire or reissue them, preserve any required audit records, and configure SQLite, SQL Server or PostgreSQL before upgrading. The app rejects retired backend names and does not transfer data automatically. Remove obsolete storage credentials from your deployment settings. Azure App Service hosting and Microsoft Entra ID sign-in remain available.
 
 ### Highlights
 
+- Local account changes invalidate sessions, and password and second-factor checks share a database-backed attempt limit across replicas.
+- Secure shares support a single successful retrieval. Information requests prevent stale edits from overwriting newer responses.
+- Updated the mobile dashboards, keyboard navigation, clipboard feedback and conflict recovery. See the [UI review](UI_REVIEW.md).
 - Added EF Core-backed persistence for secure shares and audit logs.
-- Added selectable storage backends for SQLite, SQL Server, PostgreSQL, and Azure.
-- Added per-backend configuration sections with an Azure-specific Key Vault + Table Storage layout.
+- Added selectable storage backends for SQLite, SQL Server and PostgreSQL.
 - Added automatic EF Core migration application during app startup.
 - Added optional browser-side encryption for high-sensitivity shares using an extra password.
 - Added an information request workflow for collecting partner-provided information through expiring secure links, 15-character access codes, audit logging, cleanup, expiration extension, and optional browser-side response encryption.
 
 ## v0.5.1
 
-Logo, login, TOTP setup, and deployment refinement release of `sekura`.
+Logo, login, TOTP setup, and deployment refinement release of `SekuraShare`.
 
 ### Highlights
 
@@ -32,7 +44,7 @@ Logo, login, TOTP setup, and deployment refinement release of `sekura`.
 
 ## v0.5.0
 
-Authenticator app and account security release of `sekura`.
+Authenticator app and account security release of `SekuraShare`.
 
 ### Highlights
 
@@ -50,12 +62,10 @@ Authenticator app and account security release of `sekura`.
 
 ## v0.4.0
 
-Platform, database resilience, and project rename release of `sekura`.
+Platform, database resilience, and project rename release of `SekuraShare`.
 
 ### Highlights
 
-- Renamed the main project from `sekuraAzure` to `sekura`.
-- Renamed the solution from `sekuraAzure.sln` to `sekura.sln`.
 - Added platform features for local users, system configuration, usage metrics, and mail configuration.
 - Added database resilience abstractions, connectivity health checks, and provider migrations for platform feature tables.
 - Added SMTP notification email service support.
@@ -70,7 +80,7 @@ Platform, database resilience, and project rename release of `sekura`.
 
 ## v0.3.2
 
-Audit filtering and export release of `sekura`.
+Audit filtering and export release of `SekuraShare`.
 
 ### Highlights
 
@@ -86,7 +96,7 @@ Audit filtering and export release of `sekura`.
 
 ## v0.3.1
 
-Timezone and access-code format release of `sekura`.
+Timezone and access-code format release of `SekuraShare`.
 
 ### Highlights
 
@@ -103,7 +113,7 @@ Timezone and access-code format release of `sekura`.
 
 ## v0.3.0
 
-Database storage, path base, and admin password hardening release of `sekura`.
+Database storage, path base, and admin password hardening release of `SekuraShare`.
 
 ### Highlights
 
@@ -123,7 +133,7 @@ Database storage, path base, and admin password hardening release of `sekura`.
 
 ## v0.2.6
 
-Instructions field and input-hardening release of `sekura`.
+Instructions field and input-hardening release of `SekuraShare`.
 
 ### Highlights
 
@@ -141,7 +151,7 @@ Instructions field and input-hardening release of `sekura`.
 
 ## v0.2.5
 
-Security headers and session-cookie validation release of `sekura`.
+Security headers and session-cookie validation release of `SekuraShare`.
 
 ### Highlights
 
@@ -159,7 +169,7 @@ Security headers and session-cookie validation release of `sekura`.
 
 ## v0.2.4
 
-Security and deployment hardening release of `sekura`.
+Security and deployment hardening release of `SekuraShare`.
 
 ### Highlights
 
@@ -175,7 +185,7 @@ Security and deployment hardening release of `sekura`.
 
 ## v0.2.3
 
-Secret text handling and usability release of `sekura`.
+Secret text handling and usability release of `SekuraShare`.
 
 ### Highlights
 
@@ -192,7 +202,7 @@ Secret text handling and usability release of `sekura`.
 
 ## v0.2.2
 
-UX and branding refresh release of `sekura`.
+UX and branding refresh release of `SekuraShare`.
 
 ### Highlights
 
@@ -209,7 +219,7 @@ UX and branding refresh release of `sekura`.
 
 ## v0.2.1
 
-Security maintenance release of `sekura`.
+Security maintenance release of `SekuraShare`.
 
 ### Highlights
 
@@ -224,7 +234,7 @@ Security maintenance release of `sekura`.
 
 ## v0.2.0
 
-Feature and security release of `sekura`.
+Feature and security release of `SekuraShare`.
 
 ### Highlights
 
@@ -244,7 +254,7 @@ Feature and security release of `sekura`.
 
 ## v0.1.4-alpha.1
 
-Alpha feature release of `sekura`.
+Alpha feature release of `SekuraShare`.
 
 ### Highlights
 
@@ -262,12 +272,12 @@ Alpha feature release of `sekura`.
 
 ## v0.1.3
 
-Security maintenance release of `sekura`.
+Security maintenance release of `SekuraShare`.
 
 ### Highlights
 
 - Patched vendored jQuery validation plugin to address code scanning alert #5 (`Unsafe jQuery plugin`).
-- Updated `sekura/wwwroot/lib/jquery-validation/dist/jquery.validate.js` with the remediation change.
+- Updated `SekuraShare/wwwroot/lib/jquery-validation/dist/jquery.validate.js` with the remediation change.
 
 ### Notes
 
@@ -276,7 +286,7 @@ Security maintenance release of `sekura`.
 
 ## v0.1.2
 
-Feature release of `sekura`.
+Feature release of `SekuraShare`.
 
 ### Highlights
 
@@ -293,7 +303,7 @@ Feature release of `sekura`.
 
 ## v0.1.1
 
-Maintenance release of `sekura`.
+Maintenance release of `SekuraShare`.
 
 ### Highlights
 
@@ -308,7 +318,7 @@ Maintenance release of `sekura`.
 
 ## v0.1.0
 
-Initial public release of `sekura`.
+Initial public release of `SekuraShare`.
 
 ### Highlights
 

@@ -3,7 +3,7 @@ param(
     [string]$Urls = "",
     [ValidateSet("Debug", "Release")]
     [string]$Configuration = "Debug",
-    [string]$ProjectPath = "./sekura/sekura.csproj"
+    [string]$ProjectPath = "./SekuraShare/SekuraShare.csproj"
 )
 
 $ErrorActionPreference = "Stop"
@@ -50,14 +50,14 @@ dotnet build $ProjectPath -c $Configuration
 
 if ([string]::IsNullOrWhiteSpace($Urls)) {
     $urlInfo = if ([string]::IsNullOrWhiteSpace($env:ASPNETCORE_URLS)) { "<kestrel default>" } else { $env:ASPNETCORE_URLS }
-    Write-Host "Starting sekura using URLs from $EnvFile (ASPNETCORE_URLS=$urlInfo)" -ForegroundColor Green
+    Write-Host "Starting SekuraShare using URLs from $EnvFile (ASPNETCORE_URLS=$urlInfo)" -ForegroundColor Green
     Write-Host "Use -Urls to override (example: -Urls https://localhost:7099)" -ForegroundColor DarkGray
     Write-Host "Press Ctrl+C to stop." -ForegroundColor Yellow
     dotnet run --project $ProjectPath -c $Configuration --no-launch-profile
     exit $LASTEXITCODE
 }
 
-Write-Host "Starting sekura on $Urls" -ForegroundColor Green
+Write-Host "Starting SekuraShare on $Urls" -ForegroundColor Green
 Write-Host "Press Ctrl+C to stop." -ForegroundColor Yellow
 
 dotnet run --project $ProjectPath -c $Configuration --no-launch-profile --urls $Urls

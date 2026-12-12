@@ -1,13 +1,12 @@
 param(
 	[string]$EnvFile = "./.env.prod",
 	[string]$OutputDirectory = "./artifacts/docker",
-	[string]$ServiceName = "sekura",
-	[string]$ContainerName = "sekura",
-	[string]$ImageName = "sekura:local",
+	[string]$ServiceName = "sekurashare",
+	[string]$ContainerName = "sekurashare",
+	[string]$ImageName = "sekurashare:local",
 	[string]$AppEnvironment = "Production",
 	[int]$ContainerPort = 8080,
-	[int]$HostPort = 8080,
-	[string]$SqliteContainerConnectionString = "Data Source=/app/data/sekura.db"
+	[int]$HostPort = 8080
 )
 
 Set-StrictMode -Version Latest
@@ -60,7 +59,7 @@ function ConvertFrom-DotEnvFile {
 
 		$separatorIndex = $trimmed.IndexOf("=")
 		if ($separatorIndex -lt 1) {
-			Write-Warning "Ignoring malformed line in '$Path' (expected KEY=VALUE): $trimmed"
+			Write-Warning "Ignoring malformed line in '$Path' (expected KEY=VALUE)"
 			continue
 		}
 
@@ -140,7 +139,7 @@ function Get-DockerSafeName {
 
 	$sanitizedValue = $Value -replace "[^a-zA-Z0-9_.-]", "-"
 	if ([string]::IsNullOrWhiteSpace($sanitizedValue)) {
-		return "sekura"
+		return "sekurashare"
 	}
 
 	return $sanitizedValue
@@ -161,27 +160,15 @@ Write-Host "Loading settings from '$settingsPath'..." -ForegroundColor Cyan
 $flattenedSettings = ConvertFrom-DotEnvFile -Path $settingsPath
 
 $dockerSettings = [ordered]@{}
-foreach ($entry in $flattenedSettings.GetEnumerator()) {
-	$dockerSettings[[string]$entry.Key] = [string]$entry.Value
-}
-
 $dockerSettings["Application__EnableHttpsRedirection"] = "false"
 $dockerSettings["ASPNETCORE_ENVIRONMENT"] = $AppEnvironment
 $dockerSettings["ASPNETCORE_URLS"] = "http://+:$ContainerPort"
 $dockerSettings["Kestrel__Endpoints__Http__Url"] = "http://+:$ContainerPort"
 
-$storageBackend = ""
-if ($dockerSettings.Contains("Storage__Backend")) {
-	$storageBackend = [string]$dockerSettings["Storage__Backend"]
-}
-
-$useSqliteVolume = $storageBackend.Equals("sqlite", [StringComparison]::OrdinalIgnoreCase)
-if ($useSqliteVolume) {
-	$dockerSettings["SqliteStorage__ConnectionString"] = $SqliteContainerConnectionString
-}
+$useSqliteVolume = $flattenedSettings["Storage__Backend"] -eq "sqlite"
 
 $httpsEndpointKeys = @(
-	foreach ($key in $dockerSettings.Keys) {
+	foreach ($key in $flattenedSettings.Keys) {
 		if ([string]$key -like "Kestrel__Endpoints__Https__*") {
 			[string]$key
 		}
@@ -208,10 +195,12 @@ $startScriptLines = [System.Collections.Generic.List[string]]::new()
 $startScriptLines.Add("#!/usr/bin/env bash")
 $startScriptLines.Add("set -euo pipefail")
 $startScriptLines.Add("")
-$startScriptLines.Add("# Generated from $settingsPath on $generatedTimestamp.")
-$startScriptLines.Add("# Contains literal values from the env file. Review before sharing.")
+$startScriptLines.Add("# Generated on $generatedTimestamp.")
 $startScriptLines.Add('SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"')
-$startScriptLines.Add('REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"')
+$startScriptLines.Add(('REPO_ROOT="$(cd "$SCRIPT_DIR"/{0} && pwd)"' -f (ConvertTo-BashSingleQuotedLiteral -Value $composeBuildContext)))
+$defaultEnvPath = ConvertTo-ComposePath -Path ([IO.Path]::GetRelativePath($outputPath, $settingsPath))
+$startScriptLines.Add(('ENV_FILE=${{ENV_FILE:-"$SCRIPT_DIR"/{0}}}' -f (ConvertTo-BashSingleQuotedLiteral -Value $defaultEnvPath)))
+$startScriptLines.Add('[[ -r "$ENV_FILE" ]] || { echo "A readable Docker env file is required." >&2; exit 1; }')
 $startScriptLines.Add("")
 $startScriptLines.Add(('IMAGE_NAME=${{IMAGE_NAME:-{0}}}' -f (ConvertTo-BashSingleQuotedLiteral -Value $ImageName)))
 $startScriptLines.Add(('CONTAINER_NAME=${{CONTAINER_NAME:-{0}}}' -f (ConvertTo-BashSingleQuotedLiteral -Value $ContainerName)))
@@ -226,6 +215,7 @@ $startScriptLines.Add('docker build --tag "$IMAGE_NAME" --file "$REPO_ROOT/Docke
 $startScriptLines.Add("")
 $startScriptLines.Add('docker_args=(')
 $startScriptLines.Add('  run')
+$startScriptLines.Add('  --env-file "$ENV_FILE"')
 $startScriptLines.Add('  --publish "${HOST_PORT}:${CONTAINER_PORT}"')
 $startScriptLines.Add('  --restart unless-stopped')
 $startScriptLines.Add(')')
@@ -237,6 +227,8 @@ if ($useSqliteVolume) {
 	$startScriptLines.Add("")
 	$startScriptLines.Add('if [[ -n "${VOLUME_NAME:-}" ]]; then')
 	$startScriptLines.Add('  docker_args+=(--volume "${VOLUME_NAME}:/app/data")')
+	$startScriptLines.Add('  export SqliteStorage__ConnectionString="${SqliteStorage__ConnectionString:-Data Source=/app/data/sekurashare.db}"')
+	$startScriptLines.Add('  docker_args+=(--env SqliteStorage__ConnectionString)')
 	$startScriptLines.Add('fi')
 }
 $startScriptLines.Add("")
@@ -251,8 +243,7 @@ $startScriptLines.Add('echo "Press Ctrl+C to stop. If the container name already
 $startScriptLines.Add('exec docker "${docker_args[@]}"')
 
 $composeLines = [System.Collections.Generic.List[string]]::new()
-$composeLines.Add("# Generated from $settingsPath on $generatedTimestamp.")
-$composeLines.Add("# Contains literal values from the env file. Review before sharing.")
+$composeLines.Add("# Generated on $generatedTimestamp.")
 $composeLines.Add(("# Runtime environment variables are intentionally omitted here. Use ./{0} to run the container with settings from the env file." -f (ConvertTo-ComposePath -Path $startScriptRepoRelativePath)))
 $composeLines.Add("services:")
 $composeLines.Add(("  {0}:" -f $ServiceName))
@@ -284,10 +275,10 @@ Write-GeneratedTextFile -Path $composeFilePath -Lines ($composeLines.ToArray())
 
 Write-Host "Generated Docker start script: '$startScriptPath'" -ForegroundColor Green
 Write-Host "Generated Docker Compose file: '$composeFilePath'" -ForegroundColor Green
-Write-Host ("Flattened environment variable count: {0}" -f $dockerSettings.Count) -ForegroundColor Green
+Write-Host ("Runtime environment variable count: {0}" -f $flattenedSettings.Count) -ForegroundColor Green
 Write-Host ("Start command: bash ./{0}" -f (ConvertTo-ComposePath -Path $startScriptRepoRelativePath)) -ForegroundColor DarkGray
 Write-Host ("Compose file generated without inline environment values: ./{0}" -f (ConvertTo-ComposePath -Path $composeFileRepoRelativePath)) -ForegroundColor DarkGray
 
 if ($useSqliteVolume) {
-	Write-Host ("SQLite backend detected. The start script mounts the '{0}' named volume and maps the database to '{1}'." -f $volumeName, $SqliteContainerConnectionString) -ForegroundColor DarkGray
+	Write-Host ("SQLite backend detected. The start script mounts the '{0}' named volume." -f $volumeName) -ForegroundColor DarkGray
 }

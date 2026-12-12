@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Build and run Sekura with Docker Compose (docker-compose.yml).
+# Build and run SekuraShare with Docker Compose (docker-compose.yml).
 #
 # Usage:
 #   ./start-docker.sh start        Build the image and start the container
@@ -11,7 +11,7 @@ set -euo pipefail
 #
 # Required environment for 'start' (can also be placed in .env.prod next to
 # this script; copy it from .env.template):
-#   AdminAuth__PasswordHash    Generate with: dotnet run --project ./sekura -- hash-admin-password --password '<password>'
+#   AdminAuth__PasswordHash    Generate with: dotnet run --project ./SekuraShare -- hash-admin-password --password '<password>'
 #   Encryption__Passphrase     At least 15 characters (32+ recommended)
 #
 # Env file lines are KEY=VALUE and read literally, so '$' in password
@@ -19,14 +19,14 @@ set -euo pipefail
 # kept for compatibility; its values win over .env.prod.
 #
 # Optional environment:
-#   SEKURA_PORT         Host port to publish (default 8080)
+#   SEKURASHARE_PORT         Host port to publish (default 8080)
 
-CONTAINER_NAME="sekura"
-VOLUME_NAME="sekura-data"
+CONTAINER_NAME="sekurashare"
+VOLUME_NAME="sekurashare-data"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ENV_FILES=("$SCRIPT_DIR/.env.prod" "$SCRIPT_DIR/.env.docker")
 COMPOSE_FILE="$SCRIPT_DIR/docker-compose.yml"
-export SEKURA_PORT="${SEKURA_PORT:-8080}"
+export SEKURASHARE_PORT="${SEKURASHARE_PORT:-8080}"
 
 compose() {
 	docker compose -f "$COMPOSE_FILE" "$@"
@@ -87,7 +87,7 @@ start() {
 	if [[ -z "${AdminAuth__PasswordHash:-}" ]]; then
 		echo "ERROR: AdminAuth__PasswordHash is not set." >&2
 		echo "Generate one with:" >&2
-		echo "  dotnet run --project ./sekura -- hash-admin-password --password '<password>'" >&2
+		echo "  dotnet run --project ./SekuraShare -- hash-admin-password --password '<password>'" >&2
 		echo "Then export it or add it to .env.prod (copy from .env.template)" >&2
 		exit 1
 	fi
@@ -101,9 +101,9 @@ start() {
 	echo "Building and starting via Docker Compose..."
 	compose up -d --build
 
-	echo "Sekura is starting: http://localhost:$SEKURA_PORT"
+	echo "SekuraShare is starting: http://localhost:$SEKURASHARE_PORT"
 	echo "Logs:   docker compose -f $COMPOSE_FILE logs -f"
-	echo "Health: curl http://localhost:$SEKURA_PORT/health"
+	echo "Health: curl http://localhost:$SEKURASHARE_PORT/health"
 }
 
 stop() {

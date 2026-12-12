@@ -1,13 +1,13 @@
-# Sekura Feature Inventory
+# SekuraShare Feature Inventory
 
-This document is a complete inventory of what the application does today. It is grouped by area. For configuration details see [`../sekura/CONFIGURATION.md`](../sekura/CONFIGURATION.md) and [`../sekura/README.md`](../sekura/README.md); for architecture see [`../DESIGN.md`](../DESIGN.md).
+This document is a complete inventory of what the application does today. It is grouped by area. For configuration details see [`../SekuraShare/CONFIGURATION.md`](../SekuraShare/CONFIGURATION.md) and [`../SekuraShare/README.md`](../SekuraShare/README.md); for architecture see [`../DESIGN.md`](../DESIGN.md).
 
 The app ships two secure external-facing workflows behind one authenticated admin console:
 
 1. **Secure shares** — hand a secret to a recipient for a limited time.
 2. **Information requests** — collect information back from an external partner for a limited time.
 
-After sign-in, `/Dashboard` opens a two-card start page that links to the **Admin console - Secure shares** and **Admin console - Information requests**.
+After sign-in, `/Dashboard` opens a two-card start page that links to the **Secure shares** and **Information requests**.
 
 ---
 
@@ -21,9 +21,9 @@ Route prefix: `/Admin`, recipient link `/s/{token}`.
 - **Access modes:**
   - `Email + Code` — recipient confirms their email address and enters the access code.
   - `Entra ID Required + Email + Code` — recipient must additionally sign in with Microsoft Entra ID (OIDC), and only the configured recipient email can open the secret.
-- **Optional browser-side extra-password protection** — the secret is encrypted in the browser (AES-GCM) before submission; the server stores only the encrypted payload and the extra password is never sent to the server.
+- **Optional browser-side extra-password protection** — the secret is encrypted in the browser (AES-GCM) before submission; the server wraps the encrypted payload for storage and the extra password is never sent to the server.
 - **Per-share failed-attempt pause** — repeated wrong email/code attempts on a share pause further attempts for that share for a configured time.
-- **Delete after retrieve** — the recipient can delete the share once they have copied the secret, with a confirmation step and a deleted-state confirmation page.
+- **Delete after retrieve** — the first successful retrieval consumes the code and erases the stored encrypted payload. The recipient can remove the remaining metadata after copying the secret.
 - **Automatic expiration and cleanup** — a background service removes expired shares on an interval.
 - **Dashboard** — search and status filters (active, expiring soon, opened/used, expired), per-share metadata (created/expires, access mode), and manual revocation.
 - **Ownership scoping** — standard users see and revoke only shares they created; admins see all shares.
@@ -36,7 +36,7 @@ Route prefix: `/InformationRequests` (admin) and `/InformationRequest` (partner)
 - App users create a request for an external partner with partner email, request instructions, and an expiration time; optionally require Microsoft Entra ID sign-in.
 - The app generates a unique request link (`/r/{token}`) and a separate `15`-character access code, delivered over different channels.
 - **Partner submit / update flow** — the partner proves access with email + access code (or Entra ID + access code when required), then submits their information. Reopening an already-submitted request prompts the partner to update the previously submitted response until expiration.
-- **Optional browser-side extra-password protection of the response** — the partner can encrypt their response in the browser (AES-GCM). The server stores only the opaque payload. When a protected response is opened again, it is decrypted once in the browser and the extra password is held only in page memory so it can be re-saved during that page session without re-entering it.
+- **Optional browser-side extra-password protection of the response** — the partner can encrypt their response in the browser (AES-GCM). The server wraps the opaque payload for storage. When a protected response is opened again, it is decrypted once in the browser and the extra password is held only in page memory so it can be re-saved during that page session without re-entering it.
 - **Per-request failed-attempt pause** — same throttling model as shares, driven by the same application settings.
 - **Expiration extension** — the owner can extend a request's expiration (1–168 hours) from the details page.
 - **Revoke** — the owner or an admin can delete a request.
@@ -58,7 +58,7 @@ Route prefix: `/InformationRequests` (admin) and `/InformationRequest` (partner)
   - Optional OIDC / Microsoft Entra ID single sign-on, with group-to-role mapping.
 - **Roles:** `Admin`, `User`, and a built-in `Auditor` role.
 - **Authorization policies:** `AdminOnly`, `UserOrAdmin`, and `AuditAccess` (admins plus auditors).
-- **Second-factor sign-in for local accounts** (database-backed storage modes):
+- **Second-factor sign-in for local accounts**:
   - **Authenticator app (TOTP)** — onboarding shows a QR code, manual key, and provisioning URI, and can be printed; confirmed setup is never shown again.
   - **Passkeys (WebAuthn / FIDO2)** — users register passkeys from their profile (up to 10 per user); a passkey can complete the second factor instead of an authenticator code.
   - **Method chooser** — a user with both TOTP and passkeys chooses either at sign-in; a user required to enroll picks a method when nothing is registered yet.
@@ -71,7 +71,7 @@ Route prefix: `/InformationRequests` (admin) and `/InformationRequest` (partner)
 
 ## 5. Security controls
 
-- **Server-side encryption at rest** — share secrets and information-request responses are encrypted with AES-GCM; a 256-bit key is derived from `Encryption:Passphrase` and a per-secret salt via PBKDF2-SHA256, with a random nonce per encryption.
+- **Server-side encryption at rest** — all databases use ML-KEM-1024 with AES-256-GCM by default for new share secrets, partner responses, SMTP passwords and TOTP secrets. Older encrypted entries remain readable.
 - **Client-side (browser) encryption** — optional AES-GCM encryption via Web Crypto for high-sensitivity shares and responses; only opaque payloads reach the server.
 - **Password hashing** — admin and local-user passwords are hashed with Argon2id, falling back to scrypt; legacy PBKDF2-SHA256 hashes remain valid. Cleartext admin passwords are not supported.
 - **Access codes** stored as keyed HMAC-SHA256 hashes (legacy bare SHA-256 still verifies).
@@ -90,14 +90,12 @@ Selectable via `Storage:Backend`, for both shares/requests and audit logs:
 - **SQLite** — single-instance / small deployments (EF Core migrations with migration locking).
 - **SQL Server** — EF Core provider + migrations.
 - **PostgreSQL** — EF Core provider + migrations.
-- **Azure** — Key Vault for share secrets + Azure Table Storage for audit logs.
 
 Supporting behavior:
 
 - Automatic EF Core migration on startup (opt-in per backend via `ApplyMigrationsOnStartup`).
 - Database resilience: transient failures are retried (`DatabaseResilience:MaxAttempts`, `DelayMilliseconds`).
-- `/health` endpoint performs a live database connectivity probe for the database-backed modes.
-- Database-backed platform features (local users, editable mail config, runtime timezone/settings, KPI counters) require a database backend (`sqlite`, `sqlserver`, or `postgresql`).
+- `/health` endpoint performs a live database connectivity probe.
 
 ## 7. Auditing and metrics
 
@@ -115,7 +113,7 @@ Supporting behavior:
 - **Application settings UI** — runtime timezone and per-share/-request failed-attempt pause controls.
 - **Admin password hash CLI / script** — `hash-admin-password` command and `scripts/new-admin-password-hash.ps1`.
 - **Docker lifecycle** — `start-docker.sh` (start/stop/clean) driving `docker-compose.yml`, configured from `.env.prod` (copied from `.env.template`).
-- **Azure automation** — `scripts/provision-azure.ps1` (resource group, storage + audit table, Key Vault, app registration) and `scripts/deploy-appservice.ps1` (App Service plan/web app + settings + deploy).
+- **Azure App Service** — `scripts/deploy-appservice.ps1` creates or updates the hosting plan, web app and settings, then deploys the application.
 
 ---
 

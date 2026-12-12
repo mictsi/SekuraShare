@@ -15,7 +15,7 @@ param(
 	[string]$WebAppName,
 
 	[string]$EnvFile = "./.env.prod",
-	[string]$ProjectPath = "./sekura/sekura.csproj",
+	[string]$ProjectPath = "./SekuraShare/SekuraShare.csproj",
 	[string]$Configuration = "Release",
 	[string]$OutputDirectory = "./artifacts/deploy/appservice",
 	[string]$Sku = "B1",
@@ -77,7 +77,7 @@ function ConvertFrom-DotEnvFile {
 
 		$separatorIndex = $trimmed.IndexOf("=")
 		if ($separatorIndex -lt 1) {
-			Write-Warning "Ignoring malformed line in '$Path' (expected KEY=VALUE): $trimmed"
+			Write-Warning "Ignoring malformed line in '$Path' (expected KEY=VALUE)"
 			continue
 		}
 
@@ -283,8 +283,7 @@ $settingsObject["ASPNETCORE_URLS"] = "http://+:$AppServicePort"
 $settingsObject["WEBSITES_PORT"] = [string]$AppServicePort
 $settingsObject["Kestrel__Endpoints__Http__Url"] = "http://+:$AppServicePort"
 
-$settingsFilePath = Join-Path $deployRoot "appsettings.deploy.json"
-$settingsFileItems = @(
+$settingItems = @(
 	foreach ($entry in $settingsObject.GetEnumerator()) {
 		[ordered]@{
 			name = [string]$entry.Key
@@ -293,7 +292,6 @@ $settingsFileItems = @(
 		}
 	}
 )
-$settingsFileItems | ConvertTo-Json -Depth 4 | Set-Content -Path $settingsFilePath -Encoding utf8
 
 $existingSettings = Get-AppServiceAppSettings -ResourceGroupName $ResourceGroupName -WebAppName $WebAppName
 $staleManagedSettingNames = @()
@@ -321,13 +319,12 @@ if ($staleManagedSettingNames.Count -gt 0) {
 	) + $staleManagedSettingNames + @("--output", "none")) | Out-Null
 }
 
-Invoke-Az -Args @(
-	"webapp", "config", "appsettings", "set",
-	"--resource-group", $ResourceGroupName,
-	"--name", $WebAppName,
-	"--settings", "@$settingsFilePath",
-	"--output", "none"
-) | Out-Null
+# Azure CLI expands @- from stdin. Keep the payload out of artifacts and argv.
+$settingItems | ConvertTo-Json -Depth 4 -Compress | & az webapp config appsettings set `
+    --resource-group $ResourceGroupName --name $WebAppName --settings '@-' --output none 2>$null
+if ($LASTEXITCODE -ne 0) {
+    throw "Azure CLI could not apply the App Service settings (exit $LASTEXITCODE)."
+}
 
 Write-Host "Verifying App Service application settings..." -ForegroundColor Cyan
 $appliedSettings = Get-AppServiceAppSettings -ResourceGroupName $ResourceGroupName -WebAppName $WebAppName

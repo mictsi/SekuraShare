@@ -1,0 +1,10 @@
+**
+!global.json
+!SekuraShare/
+!SekuraShare/**
+SekuraShare/bin/
+SekuraShare/obj/
+SekuraShare/App_Data/
+SekuraShare/appsettings*.json
+**/.env*
+**/*.db*

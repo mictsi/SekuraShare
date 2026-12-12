@@ -1,0 +1,12 @@
+@model string
+@{
+    ViewData["Title"] = "Response not saved";
+}
+
+<section class="public-card public-card--compact">
+    <div class="page-eyebrow">Information request</div>
+    <h1 class="page-title" tabindex="-1" autofocus>Response not saved</h1>
+    <p class="page-subtitle">The request changed or is no longer available. Your submission did not overwrite the saved response.</p>
+    <p class="mt-3">Reopen the request with your access code to review the latest version. If the link has expired, ask the requester for a new one.</p>
+    <a class="btn btn-primary" asp-route="information-request-link" asp-route-token="@Model">Reopen request</a>
+</section>

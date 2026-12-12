@@ -1,52 +1,51 @@
-# Sekura Design
+# SekuraShare Design
 
-This document describes the current design of the Sekura application. It focuses on the runtime architecture, data boundaries, core request flows, and the security decisions that shape the implementation.
+This document describes the current design of the SekuraShare application. It focuses on the runtime architecture, data boundaries, core request flows, and the security decisions that shape the implementation.
 
 ## Purpose
 
-Sekura is an ASP.NET Core MVC application for sharing temporary secrets without putting the secret directly in email, chat, or tickets. A signed-in sender creates a share for a recipient. The recipient opens a unique link and proves access with their email address plus a separate one-time access code. Shares expire automatically and can also be revoked or deleted after retrieval. The application also supports information requests, where a signed-in app user asks an external user to submit or update temporary information through a secure request link.
+SekuraShare is an ASP.NET Core MVC application for sharing temporary secrets without putting the secret directly in email, chat, or tickets. A signed-in sender creates a share for a recipient. The recipient opens a unique link and proves access with their email address plus a separate one-time access code. Shares expire automatically and can also be revoked or deleted after retrieval. The application also supports information requests, where a signed-in app user asks an external user to submit or update temporary information through a secure request link.
 
-For higher-sensitivity shares, the sender can enable browser-side encryption with an extra password. In that mode, the browser encrypts the secret before form submission, the server stores only the encrypted client payload, and the recipient must know the extra password to decrypt the secret in their browser.
+For higher-sensitivity shares, the sender can enable browser-side encryption with an extra password. In that mode, the browser encrypts the secret before form submission, the server adds an outer encryption layer to the opaque client payload, and the recipient must know the extra password to decrypt the secret in their browser.
 
 ## Technology Stack
 
-- ASP.NET Core MVC on .NET 10.
+- ASP.NET Core MVC on .NET 10 LTS.
 - Razor views with Bootstrap, jQuery validation, and small project-specific JavaScript.
 - Cookie authentication for application sessions.
 - Optional OpenID Connect login, intended for Microsoft Entra ID or compatible providers.
 - EF Core for SQLite, SQL Server, and PostgreSQL storage.
-- Azure Key Vault and Azure Table Storage for the Azure storage mode.
 - Background hosted service for expired share and information request cleanup.
 
 ## Repository Layout
 
-- `sekura/` contains the web application.
-- `sekura/Controllers/` contains MVC request handlers.
-- `sekura/Views/` contains Razor UI.
-- `sekura/Services/` contains storage, crypto, audit, notification, authentication support, metrics, and background services.
-- `sekura/Data/` contains EF Core context setup, migrations, and storage registration.
-- `sekura/Models/` contains persisted domain models.
-- `sekura/ViewModels/` contains form and page models.
-- `sekura/wwwroot/` contains static assets and client-side encryption logic.
-- `sekura.Tests/` contains unit and integration tests.
-- `scripts/` contains local helper, Azure provisioning, deployment, and Docker asset generation scripts.
+- `SekuraShare/` contains the web application.
+- `SekuraShare/Controllers/` contains MVC request handlers.
+- `SekuraShare/Views/` contains Razor UI.
+- `SekuraShare/Services/` contains storage, crypto, audit, notification, authentication support, metrics, and background services.
+- `SekuraShare/Data/` contains EF Core context setup, migrations, and storage registration.
+- `SekuraShare/Models/` contains persisted domain models.
+- `SekuraShare/ViewModels/` contains form and page models.
+- `SekuraShare/wwwroot/` contains static assets and client-side encryption logic.
+- `SekuraShare.Tests/` contains unit and integration tests.
+- `scripts/` contains local helper, App Service deployment, and Docker asset generation scripts.
 - `docs/` contains user-facing overview, flow, changelog, and release notes.
 
 ## Runtime Architecture
 
 `Program.cs` is the composition root. It validates critical options, registers storage based on configuration, configures authentication and authorization policies, runs storage startup checks or migrations, initializes platform data, and wires the MVC routes.
 
-The authenticated start page is `/Dashboard`, which links to the two operational consoles: `Admin console - Secure shares` and `Admin console - Information requests`. `/InformationRequests` is the admin console for request-information workflows, not a user workspace.
+The authenticated start page is `/Dashboard`, which links to the two operational consoles: `Secure shares` and `Information requests`. `/InformationRequests` is the admin console for request-information workflows, not a user workspace.
 
 The main service boundaries are:
 
 - `IShareStore`: creates, loads, updates, and deletes secure shares.
 - `IInformationRequestStore`: creates, loads, updates, and deletes information requests and submitted user responses.
 - `IAuditLogSink` and `IAuditLogReader`: persist and read audit events.
-- `IPasswordCryptoService`: encrypts and decrypts server-managed secrets at rest.
+- `IPasswordCryptoService`: protects secrets at rest, including browser ciphertext, TOTP secrets and SMTP credentials.
 - `IAccessCodeService`: generates and verifies access codes.
 - `ILocalUserService`: manages local database-backed users and their password/TOTP state.
-- `ISystemConfigurationService`: reads and updates runtime settings stored in the database-backed modes.
+- `ISystemConfigurationService`: reads and updates runtime settings stored in the database.
 - `IUsageMetricsService`: records dashboard metrics and event counters.
 - `INotificationEmailService`: sends share-access notifications when configured.
 - `IApplicationTime`: centralizes UTC time and display timezone behavior.
@@ -55,14 +54,13 @@ Controllers depend on these interfaces instead of concrete storage implementatio
 
 ## Storage Design
 
-The app supports four configured storage backends through `Storage:Backend`:
+The app supports three storage backends through `Storage:Backend`:
 
 - `sqlite`
 - `sqlserver`
 - `postgresql`
-- `azure`
 
-The database-backed modes use EF Core and share the same logical schema:
+All three providers use EF Core and share the same logical schema:
 
 - `SecureShares`
 - `AuditLogs`
@@ -72,9 +70,7 @@ The database-backed modes use EF Core and share the same logical schema:
 - `UsageMetricEvents`
 - `InformationRequests`
 
-Each database provider has its own migration set under `sekura/Data/Migrations/`. Startup either applies migrations or performs a connectivity check depending on the provider-specific `ApplyMigrationsOnStartup` setting. SQLite migration startup is treated carefully because EF Core uses a `__EFMigrationsLock` table for concurrency protection; interrupted SQLite migrations can leave a lock that must be cleared before another migration attempt.
-
-The Azure mode stores shares as JSON secrets in Azure Key Vault and audit logs in Azure Table Storage. Database-backed platform features such as local user management, editable mail configuration, runtime timezone settings, and persisted KPI counters are not available in Azure mode unless separate implementations are added.
+Each database provider has its own migration set under `SekuraShare/Data/Migrations/`. Startup either applies migrations or performs a connectivity check depending on the provider-specific `ApplyMigrationsOnStartup` setting. SQLite migration startup is treated carefully because EF Core uses a `__EFMigrationsLock` table for concurrency protection; interrupted SQLite migrations can leave a lock that must be cleared before another migration attempt.
 
 Database-backed operations flow through `IDatabaseOperationRunner`, which centralizes retry behavior and maps provider failures into `DatabaseOperationException` for user-facing error handling and diagnostics.
 
@@ -117,7 +113,7 @@ All persisted `DateTime` values in EF Core are normalized to UTC through model c
 
 ### Create Share
 
-1. A local or OIDC-authenticated user opens `Admin console - Secure shares`.
+1. A local or OIDC-authenticated user opens `Secure shares`.
 2. The sender creates a share with recipient email, shared username, secret, instructions, expiry, and optional OIDC/client-encryption controls.
 3. The app generates a share token and access code.
 4. For server-managed shares, `PasswordCryptoService` encrypts the secret before persistence.
@@ -134,13 +130,13 @@ All persisted `DateTime` values in EF Core are normalized to UTC through model c
 4. Otherwise, the recipient submits their email and access code.
 5. The app checks expiry, per-share pause state, recipient email, access code format, and access code hash.
 6. Failed attempts increment the share's failure counter and can pause further attempts for that specific share.
-7. Successful access clears failed-attempt state, records last access, writes audit and metrics, and attempts notification email.
-8. Server-managed shares are decrypted on the server before rendering. Client-encrypted shares return the encrypted payload for browser-side decryption.
-9. The recipient can delete the share after retrieval.
+7. The server decrypts the storage layer, then conditionally marks an unused, unexpired and unpaused share as accessed and clears its ciphertext and code hash in one database update.
+8. Only the winning request records successful access, attempts notifications and returns the payload. The browser may still need the extra password. Loss of the response requires a new share.
+9. Remaining share metadata can be deleted after retrieval. Information requests use a separate response version for concurrent edits and support repeated submissions until expiry.
 
 ### Create Information Request
 
-1. A local or OIDC-authenticated user opens `Admin console - Information requests`.
+1. A local or OIDC-authenticated user opens `Information requests`.
 2. The requester creates a request with user email, instructions, expiry, and optional OIDC/client-encryption controls.
 3. The app generates a request token and a 15-character access code.
 4. `IInformationRequestStore` persists the request without a user response.
@@ -165,6 +161,8 @@ All persisted `DateTime` values in EF Core are normalized to UTC through model c
 
 The application uses cookie authentication for sessions. Cookies are HTTP-only, `SameSite=Lax`, and configured with a secure policy of `Always`. Session lifetime and sliding expiration are configured through the `Application` section.
 
+Each local cookie carries a security stamp checked against the enabled database account on every request. Pending second-factor cookies have a fixed ten-minute lifetime. The shared LoginAttempts table reserves attempts before verification. A successful password check preceding MFA refunds only its own attempt. A revision check prevents a stale completion from clearing newer failures.
+
 The supported identity paths are:
 
 - Configured local admin from `AdminAuth:Username` and `AdminAuth:PasswordHash`.
@@ -183,7 +181,13 @@ When OIDC is enabled, non-local visits to the local login page are redirected to
 
 ## Secret Protection
 
-Server-managed share secrets are encrypted at rest using AES-GCM. `PasswordCryptoService` derives a 256-bit key from `Encryption:Passphrase` and a per-secret random salt with PBKDF2-SHA256. Each encryption uses a random nonce and stores salt, nonce, tag, and ciphertext as one base64 payload.
+All providers use `PasswordCryptoService` for newly stored share secrets, partner responses, TOTP secrets (pending and confirmed), and SMTP passwords. Browser-encrypted data gets the same outer layer. The service uses Bouncy Castle for [ML-KEM-1024](https://csrc.nist.gov/pubs/fips/203/final) and .NET for authenticated encryption.
+
+Each `SS2$` value contains Base64-encoded salt (16 bytes), nonce (12), authentication tag (16), ML-KEM encapsulation (1,568), and AES-256-GCM ciphertext. A fresh salt and PBKDF2-SHA512 with 210,000 iterations derive a 64-byte root from the deployment passphrase. HKDF-SHA512 expands the root with a dedicated label to reproduce the record’s ML-KEM key pair. The writer encapsulates a fresh shared secret. The reader decapsulates it. HKDF-SHA512 combines the shared secret and root with a separate AES label. GCM authenticates the format version and purpose, including whether the payload is browser-encrypted.
+
+The passphrase is the single root of trust. This application-specific construction provides no independent second key or forward secrecy. Anyone with the database and passphrase can decrypt the server layer. A strong randomly generated passphrase remains essential. This change covers application secrets at rest. TLS, WebAuthn and password hashing have separate security properties.
+
+The reader accepts legacy unprefixed PBKDF2-SHA256/AES-GCM values and validated browser JSON in the original browser modes. New-format authentication failures never fall back to a legacy reader. Reading existing encrypted records does not rewrite them.
 
 Client-encrypted shares and information-request responses use Web Crypto in `wwwroot/js/share-client-encryption.js`. The browser derives an AES-GCM key from the extra password with PBKDF2-SHA256, encrypts the secret or response locally, and submits a JSON payload containing version, algorithm, KDF metadata, salt, nonce, and ciphertext. The extra password is never sent to the server. For information-request updates, a successfully used response decryption password can be retained only in browser memory for the current page session so the user can save the edited response without typing it again.
 
@@ -193,9 +197,9 @@ Admin and local-user passwords are hashed independently from share encryption. C
 
 ## Operational Concerns
 
-Startup fails fast for validated options such as `AdminAuth:PasswordHash`, application path base, timezone, and database resilience settings. `Encryption:Passphrase` is required by `PasswordCryptoService` and must be configured before server-managed secret encryption is used. For database-backed modes, startup also verifies connectivity or applies migrations before serving requests.
+Startup fails fast for validated options such as `AdminAuth:PasswordHash`, application path base, timezone, and database resilience settings. `Encryption:Passphrase` is required by `PasswordCryptoService` and must be configured before server-managed secret encryption is used. Startup also verifies connectivity or applies migrations before serving requests.
 
-The `/health` endpoint performs a live database connectivity check for database-backed modes. The Azure mode does not use EF Core migrations.
+The `/health` endpoint performs a live database connectivity check.
 
 The middleware pipeline adds these security headers to every response:
 
@@ -206,14 +210,14 @@ The middleware pipeline adds these security headers to every response:
 
 HTTPS redirection is controlled by `Application:EnableHttpsRedirection`, allowing deployments behind a TLS-terminating reverse proxy to choose the appropriate setting.
 
-For production hardening and deployment details, see `sekura/CONFIGURATION.md`.
+For production hardening and deployment details, see `SekuraShare/CONFIGURATION.md`.
 
 ## Extension Points
 
 Common changes should fit these existing boundaries:
 
 - Add a storage provider by implementing `IShareStore`, `IInformationRequestStore`, audit sink/reader support, and registration in `DatabaseRegistrationExtensions`.
-- Add new persisted database-backed behavior through `SekuraDbContext`, provider-specific migrations, and focused service interfaces.
+- Add new persisted database-backed behavior through `SekuraShareDbContext`, provider-specific migrations, and focused service interfaces.
 - Add new audit-producing behavior by calling `IAuditLogger` with a stable operation name.
 - Add new user-facing workflows through MVC controllers, view models, and Razor views while keeping secrets out of logs and model errors.
 - Add new runtime settings through options classes for static configuration, or through `SystemConfiguration` when the setting must be editable at runtime.

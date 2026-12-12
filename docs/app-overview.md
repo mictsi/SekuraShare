@@ -1,6 +1,6 @@
-# Sekura App Overview
+# SekuraShare App Overview
 
-Sekura is a secure exchange app. It helps internal users move sensitive information across an organizational boundary in two directions, without placing that information directly in email, chat, or a ticket:
+SekuraShare is a secure exchange app. It helps internal users move sensitive information across an organizational boundary in two directions, without placing that information directly in email, chat, or a ticket:
 
 - **Secure shares** — send a temporary password, API key, or other secret *to* another person.
 - **Information requests** — collect information *back from* an external partner.
@@ -18,7 +18,7 @@ Both workflows use expiring links, a separate access code, auditing, and optiona
 
 ### What A Sender Does
 
-1. Sign in and open **Admin console - Secure shares**.
+1. Sign in and open **Secure shares**.
 2. Create a secure share.
 3. Enter the recipient email, username or account name, secret, optional instructions, and expiration time.
 4. Choose access controls, such as Microsoft Entra ID sign-in or extra-password protection.
@@ -33,15 +33,15 @@ The dashboard lets senders monitor active shares, see whether a share has been o
 3. Sign in with Microsoft Entra ID if the share requires it.
 4. Enter the extra password if the sender protected the share with browser-side encryption.
 5. View and copy the username, secret, and instructions.
-6. Delete the share after saving the credential.
+6. Optionally remove the remaining share details after saving the credential.
 
-If the recipient does not delete the share, the app removes it automatically when it expires.
+Unlocking the share consumes the code and removes the stored secret. Keep this page open until you have copied the secret, including when you need an extra password. The remaining metadata expires automatically.
 
 ## Information Requests
 
 ### What A Requester Does
 
-1. Sign in and open **Admin console - Information requests**.
+1. Sign in and open **Information requests**.
 2. Create a request with the partner email, instructions describing what is needed, and an expiration time.
 3. Optionally require Microsoft Entra ID sign-in for the partner.
 4. Send the generated request link and the separate 15-character access code through different channels.
@@ -81,7 +81,7 @@ A user with both methods chooses one at sign-in. Administrators can reset a user
 - Per-account sign-in throttling.
 - Audit logging for creation, access, revocation, expiration extension, sign-in, and system events.
 - Optional Microsoft Entra ID recipient/partner verification.
-- Server-side encryption for stored secrets and responses.
+- Automatic ML-KEM-1024 and AES-256-GCM protection for new secrets and responses at rest.
 - Optional browser-side encryption with an extra password.
 
 ## Extra-Password Protection
@@ -94,5 +94,5 @@ Important limitation: browser-side encryption does not protect against an admini
 
 ## In Short
 
-Sekura is for safely handing a secret to someone, or safely collecting information back from someone, for a limited time. It gives internal users controlled delivery, tracking, revocation, expiration, and optional browser-side encryption when the stored value should not be readable by the server. See [FEATURES.md](FEATURES.md) for the complete feature inventory and [../DESIGN.md](../DESIGN.md) for the architecture.
+SekuraShare is for safely handing a secret to someone, or safely collecting information back from someone, for a limited time. It gives internal users controlled delivery, tracking, revocation, expiration, and optional browser-side encryption when the stored value should not be readable by the server. See [FEATURES.md](FEATURES.md) for the complete feature inventory and [../DESIGN.md](../DESIGN.md) for the architecture.
 </content>

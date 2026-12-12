@@ -1,0 +1,19 @@
+@{
+    ViewData["Title"] = "Dashboard";
+}
+
+<h1 class="page-title">Share or request information</h1>
+
+<div class="admin-console-grid">
+    <a class="surface-card admin-console-card" asp-controller="Admin" asp-action="Index">
+        <h2 class="admin-console-card__title">Secure shares</h2>
+        <p class="admin-console-card__text">Send a password or other secret that the recipient can open once.</p>
+        <span class="admin-console-card__action">Manage shares</span>
+    </a>
+
+    <a class="surface-card admin-console-card" asp-controller="InformationRequests" asp-action="Index">
+        <h2 class="admin-console-card__title">Information requests</h2>
+        <p class="admin-console-card__text">Ask someone to submit information they can update until the link expires.</p>
+        <span class="admin-console-card__action">Manage requests</span>
+    </a>
+</div>

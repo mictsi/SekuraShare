@@ -2,26 +2,33 @@
 
 All notable changes to this project are documented in this file.
 
-## [Unreleased]
+## [0.8.0] - 2026-12-12
 
 ### Added
+- Enabled ML-KEM-1024 and AES-256-GCM for newly encrypted values across all providers, including browser ciphertext. Kept readers for existing entries and widened the SQL Server and PostgreSQL credential columns.
 - Added an information request workflow so app users can request external partner input through expiring secure links, 15-character access codes, audit logging, failed-attempt pauses, automatic cleanup, expiration extension, and optional browser-side response encryption.
 - Added EF Core-backed storage support for `sqlite`, `sqlserver`, and `postgresql`.
 - Added provider-specific migrations and automatic schema migration on application startup.
 - Added unified database persistence for both secure shares and audit logs.
 - Added configurable `Storage:Backend` selection with per-backend config sections.
-- Restored Azure storage backend support using Key Vault for shares and Table Storage for audit logs.
 - Added optional browser-side secret encryption using an extra password, including create/retrieve UI and provider-specific schema metadata.
 
 ### Changed
-- Reworked `appsettings*.json` to use separate `SqliteStorage`, `SqlServerStorage`, `PostgresqlStorage`, and `AzureStorage` sections.
-- Updated deployment and configuration documentation for database-backed storage.
+- Renamed the application, projects, assemblies, scripts and container defaults to SekuraShare.
+- Updated the .NET 10 LTS runtime to 10.0.16, refreshed NuGet packages and browser libraries, and updated CI actions.
+
+### Removed
+- Removed the Azure Key Vault and Table Storage backend and its provisioning script. See the [upgrade notes](RELEASE_NOTES.md#v080) before changing providers.
 
 ### Fixed
+- Added accessible field labels, visible keyboard focus for expiration choices, and accurate clipboard feedback. Moved usage totals below the share list and made request actions visible on narrow screens. Added a recovery page for conflicting submissions.
 - Added a jQuery 4 compatibility shim for unobtrusive validation and allowed data images in CSP for Bootstrap form controls.
 - Reworked the admin dashboard's current-share layout so every share shows all metadata in a scalable list and uses `CREATED ON` / `EXPIRES ON` labels without repeating the timezone in each value.
 
 ### Security
+- Added database-backed local session revocation and shared sign-in throttling across password, authenticator and passkey checks.
+- Made secure-share retrieval single-use and access counters atomic. Conditional updates protect information requests from stale edits and deleted records from recreation.
+- Moved Docker launcher settings to a runtime env file and App Service settings to standard input.
 - Client-encrypted information request responses store only opaque AES-GCM payloads on the server; the extra password is not submitted or persisted.
 - Client-encrypted shares store only opaque AES-GCM payloads on the server; the extra password is not submitted or persisted.
 
@@ -58,8 +65,6 @@ All notable changes to this project are documented in this file.
 - Added repository instruction files and agent guidance.
 
 ### Changed
-- Renamed the main project from `sekuraAzure` to `sekura`.
-- Renamed the solution from `sekuraAzure.sln` to `sekura.sln`.
 - Refactored database operations to use `IDatabaseOperationRunner` for improved resilience and error handling.
 - Refactored the admin UI, shared layout, and styling for a broader platform-oriented experience.
 - Updated package references and release artifact workflow validation.
@@ -112,17 +117,20 @@ All notable changes to this project are documented in this file.
 	- Send access code via SMS to recipient mobile phone.
 
 ### Security
+- Added database-backed local session revocation and shared sign-in throttling across password, authenticator and passkey checks.
+- Made secure-share retrieval single-use and access counters atomic. Conditional updates protect information requests from stale edits and deleted records from recreation.
+- Moved Docker launcher settings to a runtime env file and App Service settings to standard input.
 - Hardened user input validation for share access token format (hex/length), access code format (length/alphanumeric), and email/username length limits.
 - Added defensive normalization for incoming create/access form values.
 - Added `rel="noopener noreferrer"` to external share link on created page.
 
 ### Changed
-- Updated project version metadata in `sekura.csproj` to `0.2.6`.
+- Updated project version metadata in `SekuraShare.csproj` to `0.2.6`.
 
 ### Verified
 - Solution build succeeds.
 - Test suite passes (`12` tests).
-- Release: https://github.com/mictsi/sekura/releases/tag/0.2.6
+- Release: https://github.com/mictsi/SekuraShare/releases/tag/0.2.6
 
 ## [0.2.5] - 2026-02-24
 
@@ -131,12 +139,12 @@ All notable changes to this project are documented in this file.
 - Added integration test coverage to validate authentication cookie is issued as a non-persistent session cookie (no `Expires`/`Max-Age`).
 
 ### Changed
-- Updated project version metadata in `sekura.csproj` to `0.2.5`.
+- Updated project version metadata in `SekuraShare.csproj` to `0.2.5`.
 
 ### Verified
 - Solution build succeeds.
 - Test suite passes.
-- Release: https://github.com/mictsi/sekura/releases/tag/0.2.5
+- Release: https://github.com/mictsi/SekuraShare/releases/tag/0.2.5
 
 ## [0.2.4] - 2026-02-24
 
@@ -148,13 +156,13 @@ All notable changes to this project are documented in this file.
 ### Changed
 - Hardened authentication cookie behavior: secure-only cookie policy and non-persistent sign-in so sessions expire when browser is closed.
 - Updated local development defaults to HTTPS (`https://localhost:7099`) across development settings, launch profiles, and startup script examples.
-- Enhanced App Service deployment script to read settings from `sekura/appsettings.Development.json` by default and correctly apply complex app settings (including SAS URLs and OIDC arrays).
-- Updated project version metadata in `sekura.csproj` to `0.2.4`.
+- Enhanced App Service deployment script to read settings from `SekuraShare/appsettings.Development.json` by default and correctly apply complex app settings (including SAS URLs and OIDC arrays).
+- Updated project version metadata in `SekuraShare.csproj` to `0.2.4`.
 
 ### Verified
 - Solution build succeeds.
 - Test suite passes.
-- Release: https://github.com/mictsi/sekura/releases/tag/0.2.4
+- Release: https://github.com/mictsi/SekuraShare/releases/tag/0.2.4
 
 ## [0.2.3] - 2026-02-24
 
@@ -167,12 +175,12 @@ All notable changes to this project are documented in this file.
 ### Changed
 - Updated create form secret field from single-line password input to multiline textarea for preserving formatting.
 - Updated credential display to render secret text in a readonly textarea to preserve line breaks and special characters.
-- Updated project version metadata in `sekura.csproj` to `0.2.3`.
+- Updated project version metadata in `SekuraShare.csproj` to `0.2.3`.
 
 ### Verified
 - Solution build succeeds.
 - Test suite passes (`10` tests).
-- Release: https://github.com/mictsi/sekura/releases/tag/0.2.3
+- Release: https://github.com/mictsi/SekuraShare/releases/tag/0.2.3
 
 ## [0.2.2] - 2026-02-23
 
@@ -181,9 +189,9 @@ All notable changes to this project are documented in this file.
 - Added route-scoped Admin/Share UI refinements for tables, forms, badges, headings, and pagination.
 
 ### Changed
-- Moved the application logo to `sekura/wwwroot/images/logo.png` and updated shared layout branding.
+- Moved the application logo to `SekuraShare/wwwroot/images/logo.png` and updated shared layout branding.
 - Updated access mode badge wording from `Entra ID Required` to `Entra ID Required + Email + Code`.
-- Updated project version metadata in `sekura.csproj` to `0.2.2`.
+- Updated project version metadata in `SekuraShare.csproj` to `0.2.2`.
 
 ### Verified
 - Solution build succeeds.
@@ -192,6 +200,9 @@ All notable changes to this project are documented in this file.
 ## [0.2.1] - 2026-02-23
 
 ### Security
+- Added database-backed local session revocation and shared sign-in throttling across password, authenticator and passkey checks.
+- Made secure-share retrieval single-use and access counters atomic. Conditional updates protect information requests from stale edits and deleted records from recreation.
+- Moved Docker launcher settings to a runtime env file and App Service settings to standard input.
 - Sanitized user-influenced audit log fields to mitigate log forging (`CR`/`LF` injection) in console logs.
 
 ### Changed
@@ -217,6 +228,7 @@ All notable changes to this project are documented in this file.
 - Provisioning script now grants `Key Vault Secrets Officer` to the app principal.
 
 ### Fixed
+- Added accessible field labels, visible keyboard focus for expiration choices, and accurate clipboard feedback. Moved usage totals below the share list and made request actions visible on narrow screens. Added a recovery page for conflicting submissions.
 - Graceful handling for Key Vault RBAC `403` during share creation.
 - Recipient mismatch enforcement for OIDC-required share links on both GET and POST access paths.
 
@@ -245,6 +257,9 @@ All notable changes to this project are documented in this file.
 ## [0.1.3] - 2026-02-20
 
 ### Security
+- Added database-backed local session revocation and shared sign-in throttling across password, authenticator and passkey checks.
+- Made secure-share retrieval single-use and access counters atomic. Conditional updates protect information requests from stale edits and deleted records from recreation.
+- Moved Docker launcher settings to a runtime env file and App Service settings to standard input.
 - Updated vendored `jquery.validate.js` to remediate code scanning alert #5 (`Unsafe jQuery plugin`).
 
 ### Verified
@@ -271,7 +286,7 @@ All notable changes to this project are documented in this file.
 
 ### Changed
 - Updated jQuery from `3.7.1` to `4.0.0` in vendored frontend assets.
-- Refreshed files in `sekura/wwwroot/lib/jquery/dist`.
+- Refreshed files in `SekuraShare/wwwroot/lib/jquery/dist`.
 
 ### Verified
 - Solution build succeeds.
@@ -280,7 +295,7 @@ All notable changes to this project are documented in this file.
 ## [0.1.0] - 2026-02-19
 
 ### Added
-- Initial public release of the `sekura` application.
+- Initial public release of the `SekuraShare` application.
 - ASP.NET Core web app for secure password sharing with expiring links and access codes.
 - Azure Key Vault integration for encrypted credential storage.
 - Azure Table Storage-based audit logging.

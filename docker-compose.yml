@@ -1,14 +1,14 @@
-name: sekura
+name: sekurashare
 
 services:
-  sekura:
+  sekurashare:
     build: .
-    image: sekura
-    container_name: sekura
+    image: sekurashare
+    container_name: sekurashare
     ports:
-      - "${SEKURA_PORT:-8080}:8080"
+      - "${SEKURASHARE_PORT:-8080}:8080"
     volumes:
-      - sekura-data:/app/data
+      - sekurashare-data:/app/data
     env_file:
       # Full app configuration (copy .env.template to .env.prod and fill in
       # secrets). Values are used as-is; no variable interpolation is applied.
@@ -27,5 +27,5 @@ services:
     restart: unless-stopped
 
 volumes:
-  sekura-data:
-    name: sekura-data
+  sekurashare-data:
+    name: sekurashare-data
