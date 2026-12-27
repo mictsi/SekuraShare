@@ -34,7 +34,7 @@ public class DatabaseResilienceTests
     }
 
     [Fact]
-    public async Task DatabaseOperationRunner_ThrowsMappedException_AfterFinalAttempt()
+    public async Task DatabaseOperationRunner_UncertainWrite_DoesNotReplay()
     {
         var runner = CreateRunner(maxAttempts: 3, delayMilliseconds: 0);
         var attempts = 0;
@@ -48,7 +48,7 @@ public class DatabaseResilienceTests
                 throw new TimeoutException("Database timeout.");
             }));
 
-        Assert.Equal(3, attempts);
+        Assert.Equal(1, attempts);
         Assert.Equal("The database took too long to respond. Please try again in a moment.", exception.UserMessage);
         Assert.True(exception.IsTransient);
     }

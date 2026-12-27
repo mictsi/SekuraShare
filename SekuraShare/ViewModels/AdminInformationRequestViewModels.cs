@@ -1,4 +1,5 @@
 using System.ComponentModel.DataAnnotations;
+using Microsoft.AspNetCore.Mvc.ModelBinding;
 using SekuraShare.Models;
 
 namespace SekuraShare.ViewModels;
@@ -17,9 +18,10 @@ public class AdminCreateInformationRequestViewModel
     [Display(Name = "Instructions")]
     public string RequestInstructions { get; set; } = string.Empty;
 
+    [BindRequired]
     [Range(1, 168)]
     [Display(Name = "Expiration")]
-    public int ExpiryHours { get; set; } = 4;
+    public int ExpiryHours { get; set; }
 
     [Display(Name = "Require Microsoft Entra ID sign-in")]
     public bool RequireOidcLogin { get; set; }
@@ -42,8 +44,11 @@ public class AdminInformationRequestDashboardViewModel
     public string? ErrorMessage { get; set; }
     public string Search { get; set; } = string.Empty;
     public string SelectedStatus { get; set; } = AdminInformationRequestStatusOption.All;
+    public int Page { get; set; } = 1;
+    public int Pages { get; set; } = 1;
     public int ActiveCount { get; set; }
     public int ExpiringSoonCount { get; set; }
+    public int PendingCount { get; set; }
     public int SubmittedCount { get; set; }
     public int RevokedCount { get; set; }
     public int TotalVisibleRequests { get; set; }
@@ -67,6 +72,7 @@ public class AdminInformationRequestListItemViewModel
     public bool IsExpiringSoon { get; set; }
     public bool RequireOidcLogin { get; set; }
 
+    public bool NeedsReview { get; set; }
     public bool HasResponse => LastSubmittedAtUtc.HasValue;
     public string AccessModeLabel => RequireOidcLogin ? "Microsoft Entra ID + email + code" : "Email + code";
     public string AccessModeTone => RequireOidcLogin ? "entra" : "standard";
@@ -121,6 +127,8 @@ public class AdminInformationRequestDetailsViewModel
     public string? ErrorMessage { get; set; }
     public string? SuccessMessage { get; set; }
 
+    public Guid ResponseVersion { get; set; }
+    public bool Reviewed { get; set; }
     public bool HasResponse => !string.IsNullOrWhiteSpace(PartnerResponse);
     public bool IsClientEncrypted => SecretEncryptionModes.IsClientEncrypted(ResponseEncryptionMode);
 }
@@ -130,6 +138,7 @@ public static class AdminInformationRequestStatusOption
     public const string All = "all";
     public const string Active = "active";
     public const string ExpiringSoon = "expiring-soon";
+    public const string Pending = "pending";
     public const string Submitted = "submitted";
     public const string Expired = "expired";
 
@@ -138,6 +147,7 @@ public static class AdminInformationRequestStatusOption
         All,
         Active,
         ExpiringSoon,
+        Pending,
         Submitted,
         Expired
     ];
@@ -154,6 +164,7 @@ public static class AdminInformationRequestStatusOption
         {
             Active => "Active",
             ExpiringSoon => "Expiring soon",
+            Pending => "Needs review",
             Submitted => "Response received",
             Expired => "Expired",
             _ => "All statuses"

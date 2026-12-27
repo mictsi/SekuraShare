@@ -10,7 +10,7 @@ using SekuraShare.ViewModels;
 
 namespace SekuraShare.Controllers;
 
-[Authorize(Policy = "UserOrAdmin")]
+[Authorize]
 public class AdminController : Controller
 {
     private readonly IShareStore _shareStore;
@@ -23,6 +23,7 @@ public class AdminController : Controller
     private readonly IUsageMetricsService _usageMetricsService;
     private readonly ShareOptions _shareOptions;
     private readonly OidcAuthOptions _oidcAuthOptions;
+    private readonly DashboardQueries _dashboards;
     private readonly string _adminRoleName;
 
     public AdminController(
@@ -34,6 +35,7 @@ public class AdminController : Controller
         IApplicationTime applicationTime,
         ILocalUserService localUserService,
         IUsageMetricsService usageMetricsService,
+        DashboardQueries dashboards,
         IOptions<ShareOptions> shareOptions,
         IOptions<OidcAuthOptions> oidcAuthOptions)
     {
@@ -45,75 +47,35 @@ public class AdminController : Controller
         _applicationTime = applicationTime;
         _localUserService = localUserService;
         _usageMetricsService = usageMetricsService;
+        _dashboards = dashboards;
         _shareOptions = shareOptions.Value;
         _oidcAuthOptions = oidcAuthOptions.Value;
         _adminRoleName = string.IsNullOrWhiteSpace(_oidcAuthOptions.AdminRoleName) ? "Admin" : _oidcAuthOptions.AdminRoleName.Trim();
     }
 
     [HttpGet]
-    public async Task<IActionResult> Index(string? search, string? status = null)
+    [Authorize(Policy = "UserOrAdmin")]
+    public async Task<IActionResult> Index(string? search, string? status = null, int page = 1)
     {
         var normalizedSearch = NormalizeFilter(search) ?? string.Empty;
         var normalizedStatus = AdminShareStatusOption.Normalize(status);
 
         try
         {
-            var shares = await _shareStore.GetAllSharesAsync();
-            var nowUtc = _applicationTime.UtcNow;
-            var currentUser = GetCurrentUserIdentifier();
-            var isAdmin = User.IsInRole(_adminRoleName);
-
-            if (!isAdmin)
+            if (SignInIdentity.GetOwnerKey(User) is not { } owner)
             {
-                shares = shares
-                    .Where(x => string.Equals(x.CreatedBy, currentUser, StringComparison.OrdinalIgnoreCase))
-                    .ToList();
+                return Forbid();
             }
 
-            var allItems = shares
-                .OrderByDescending(x => x.CreatedAtUtc)
-                .Select(x => new AdminShareListItemViewModel
-                {
-                    Id = x.Id,
-                    RecipientEmail = x.RecipientEmail,
-                    SharedUsername = x.SharedUsername,
-                    CreatedBy = x.CreatedBy,
-                    CreatedAtUtc = x.CreatedAtUtc,
-                    ExpiresAtUtc = x.ExpiresAtUtc,
-                    LastAccessedAtUtc = x.LastAccessedAtUtc,
-                    IsExpired = x.ExpiresAtUtc <= nowUtc,
-                    IsExpiringSoon = !x.LastAccessedAtUtc.HasValue && x.ExpiresAtUtc > nowUtc && x.ExpiresAtUtc <= nowUtc.AddHours(24),
-                    RequireOidcLogin = x.RequireOidcLogin
-                })
-                .ToList();
-
-            var filteredItems = allItems
-                .Where(x => MatchesDashboardSearch(x, normalizedSearch) && MatchesDashboardStatus(x, normalizedStatus))
-                .ToList();
-
-            var auditLogs = await _auditLogReader.GetLatestAsync(5000);
-            var visibleAuditLogs = isAdmin
-                ? auditLogs
-                : auditLogs.Where(x => string.Equals(x.ActorIdentifier, currentUser, StringComparison.OrdinalIgnoreCase)).ToList();
-            var dashboardMetrics = await _usageMetricsService.GetDashboardSnapshotAsync();
-
-            var model = new AdminDashboardViewModel
-            {
-                ErrorMessage = TempData["ErrorMessage"]?.ToString(),
-                Search = normalizedSearch,
-                SelectedStatus = normalizedStatus,
-                ActiveCount = allItems.Count(x => !x.IsExpired && !x.HasBeenAccessed),
-                ExpiringSoonCount = allItems.Count(x => x.IsExpiringSoon),
-                AccessedCount = allItems.Count(x => x.HasBeenAccessed),
-                RevokedCount = visibleAuditLogs.Count(x => x.Success && string.Equals(x.Operation, "share.revoke", StringComparison.OrdinalIgnoreCase)),
-                TotalVisibleShares = allItems.Count,
-                TotalSharesCreatedKpi = dashboardMetrics.TotalSharesCreated,
-                TotalShareAccessesKpi = dashboardMetrics.TotalShareAccesses,
-                AdminLoginsKpi = dashboardMetrics.AdminLogins,
-                ExpiredSharesDeletedKpi = dashboardMetrics.ExpiredSharesDeleted,
-                ExpiredUnusedSharesDeletedKpi = dashboardMetrics.ExpiredUnusedSharesDeleted,
-                Shares = filteredItems
-            };
+            var model = await _dashboards.SharesAsync(owner, User.IsInRole(_adminRoleName),
+                _applicationTime.UtcNow, normalizedSearch, normalizedStatus, page, HttpContext.RequestAborted);
+            model.ErrorMessage = TempData["ErrorMessage"]?.ToString();
+            var metrics = await _usageMetricsService.GetDashboardSnapshotAsync();
+            model.TotalSharesCreatedKpi = metrics.TotalSharesCreated;
+            model.TotalShareAccessesKpi = metrics.TotalShareAccesses;
+            model.AdminLoginsKpi = metrics.AdminLogins;
+            model.ExpiredSharesDeletedKpi = metrics.ExpiredSharesDeleted;
+            model.ExpiredUnusedSharesDeletedKpi = metrics.ExpiredUnusedSharesDeleted;
 
             return View(model);
         }
@@ -129,12 +91,14 @@ public class AdminController : Controller
     }
 
     [HttpGet]
+    [Authorize(Policy = "UserOrAdmin")]
     public IActionResult Create()
     {
         return View(BuildCreateModel(new AdminCreateShareViewModel { ExpiryHours = _shareOptions.DefaultExpiryHours }));
     }
 
     [HttpPost]
+    [Authorize(Policy = "UserOrAdmin")]
     [ValidateAntiForgeryToken]
     public async Task<IActionResult> Create(AdminCreateShareViewModel model)
     {
@@ -151,6 +115,17 @@ public class AdminController : Controller
             ModelState.AddModelError(nameof(model.RequireOidcLogin), "Microsoft Entra ID sign-in must be enabled before requiring it for share links.");
         }
 
+        var recipientKey = model.RequireOidcLogin ? SignInIdentity.GetRecipientKey(model.RecipientEmail, _oidcAuthOptions) : null;
+        if (model.RequireOidcLogin && _oidcAuthOptions.Enabled && recipientKey is null)
+        {
+            ModelState.AddModelError(nameof(model.RecipientEmail), "This address has no approved Microsoft Entra identity.");
+        }
+
+        if (SignInIdentity.GetOwnerKey(User) is not { } owner)
+        {
+            return Forbid();
+        }
+
         BuildCreateModel(model);
 
         if (!ModelState.IsValid)
@@ -161,7 +136,7 @@ public class AdminController : Controller
         var accessCode = _accessCodeService.GenerateCode();
         var token = Convert.ToHexString(Guid.NewGuid().ToByteArray()).ToLowerInvariant();
         var now = _applicationTime.UtcNow;
-        var actorIdentifier = GetCurrentUserIdentifier();
+        var actorIdentifier = owner;
         var actorType = GetCurrentActorType();
         var secretEncryptionMode = model.UseClientEncryption
             ? SecretEncryptionModes.ClientAesGcm
@@ -182,7 +157,9 @@ public class AdminController : Controller
             AccessToken = token,
             CreatedAtUtc = now,
             ExpiresAtUtc = now.AddHours(model.ExpiryHours),
-            CreatedBy = actorIdentifier,
+            OwnerKey = owner,
+            RecipientKey = recipientKey,
+            CreatedBy = GetCurrentUserIdentifier(),
             RequireOidcLogin = model.RequireOidcLogin
         };
 
@@ -212,14 +189,15 @@ public class AdminController : Controller
             true,
             targetType: "SecureShare",
             targetId: share.Id.ToString(),
-            details: $"Created share for {share.RecipientEmail} expiring at {_applicationTime.FormatUtcForDisplay(share.ExpiresAtUtc)} ({_applicationTime.TimeZoneId}). requireOidcLogin={share.RequireOidcLogin}; secretEncryptionMode={share.SecretEncryptionMode}");
-        await _usageMetricsService.RecordAsync(DbUsageMetricsService.ShareCreatedKey, actorType, actorIdentifier, relatedId: share.Id.ToString(), details: $"Share created for {share.RecipientEmail}.");
+            details: null);
+        await _usageMetricsService.RecordAsync(DbUsageMetricsService.ShareCreatedKey, actorType, actorIdentifier);
         await _localUserService.RecordShareCreatedAsync(actorIdentifier);
 
         var link = ApplicationPathHelper.BuildAbsoluteAppUrl(Request, $"/s/{share.AccessToken}");
 
         return View("Created", new AdminShareCreatedViewModel
         {
+            IsClientEncrypted = model.UseClientEncryption,
             ShareId = share.Id,
             RecipientEmail = share.RecipientEmail,
             ShareLink = link,
@@ -230,10 +208,15 @@ public class AdminController : Controller
     }
 
     [HttpPost]
+    [Authorize(Policy = "UserOrAdmin")]
     [ValidateAntiForgeryToken]
     public async Task<IActionResult> Revoke(Guid id)
     {
-        var actorIdentifier = GetCurrentUserIdentifier();
+        if (SignInIdentity.GetOwnerKey(User) is not { } actorIdentifier)
+        {
+            return Forbid();
+        }
+
         var actorType = GetCurrentActorType();
         try
         {
@@ -244,13 +227,17 @@ public class AdminController : Controller
                 return NotFound();
             }
 
-            if (!User.IsInRole(_adminRoleName) && !string.Equals(share.CreatedBy, actorIdentifier, StringComparison.OrdinalIgnoreCase))
+            if (!User.IsInRole(_adminRoleName) && share.OwnerKey != actorIdentifier)
             {
                 await _auditLogger.LogAsync(actorType, actorIdentifier, "share.revoke", false, "SecureShare", id.ToString(), "User attempted to revoke share they do not own.");
                 return Forbid();
             }
 
-            await _shareStore.DeleteShareAsync(id);
+            if (!await _shareStore.TryRevokeAsync(share))
+            {
+                TempData["ErrorMessage"] = "The share was released or removed before this change. Check its current status.";
+                return RedirectToAction(nameof(Index));
+            }
 
             var inactive = share.LastAccessedAtUtc.HasValue || share.ExpiresAtUtc <= _applicationTime.UtcNow;
             await _auditLogger.LogAsync(actorType, actorIdentifier, inactive ? "share.remove" : "share.revoke", true, "SecureShare", id.ToString());
@@ -282,41 +269,20 @@ public class AdminController : Controller
 
         try
         {
-            var logs = await _auditLogReader.GetLatestAsync(5000);
-            var filteredByRange = ApplyAuditRange(logs, normalizedRange);
-            var availableOperations = filteredByRange
-                .Select(x => x.Operation)
-                .Where(x => !string.IsNullOrWhiteSpace(x))
-                .Distinct(StringComparer.OrdinalIgnoreCase)
-                .OrderBy(x => x, StringComparer.OrdinalIgnoreCase)
-                .ToList();
-            var filtered = ApplyAuditFilters(filteredByRange, normalizedSearch, normalizedActor, normalizedOperation, normalizedSuccess);
-
-            var totalCount = filtered.Count;
-            var totalPages = totalCount == 0 ? 1 : (int)Math.Ceiling(totalCount / (double)pageSize);
-            if (page > totalPages)
-            {
-                page = totalPages;
-            }
-
-            var pagedLogs = filtered
-                .Skip((page - 1) * pageSize)
-                .Take(pageSize)
-                .ToList();
-
+            var filter = AuditQuery(normalizedRange, normalizedSearch, normalizedActor, normalizedOperation, normalizedSuccess);
+            var result = await _auditLogReader.SearchAsync(filter, page, pageSize, HttpContext.RequestAborted);
             var model = new AdminAuditViewModel
             {
-                Logs = pagedLogs,
-                ExportLogs = filtered.OrderByDescending(x => x.TimestampUtc).ToList(),
+                Logs = result.Rows,
                 Search = normalizedSearch,
                 Actor = normalizedActor,
                 SelectedRange = normalizedRange,
                 SelectedOperation = normalizedOperation,
                 SelectedSuccess = normalizedSuccess,
-                AvailableOperations = availableOperations,
-                Page = page,
+                AvailableOperations = result.Operations,
+                Page = result.Page,
                 PageSize = pageSize,
-                TotalCount = totalCount
+                TotalCount = result.Total
             };
 
             return View(model);
@@ -339,74 +305,38 @@ public class AdminController : Controller
 
     [HttpGet]
     [Authorize(Policy = "AuditAccess")]
-    public async Task<IActionResult> ExportAuditJson(string? search, string? actor, string? operation, string? success, string? range = null)
+    public IActionResult ExportAuditJson(string? search, string? actor, string? operation, string? success, string? range = null)
     {
-        try
+        var normalizedRange = AdminAuditRangeOption.Normalize(range);
+        var filter = AuditQuery(normalizedRange, NormalizeFilter(search), NormalizeFilter(actor),
+            NormalizeOperation(operation), AdminAuditSuccessOption.Normalize(success));
+        var fileName = $"audit-logs-{normalizedRange}-{_applicationTime.UtcNow:yyyyMMddHHmmss}.json";
+        Response.Headers.ContentDisposition = $"attachment; filename={fileName}";
+        return new JsonResult(ExportRows(filter), new JsonSerializerOptions { WriteIndented = true });
+    }
+
+    private async IAsyncEnumerable<object> ExportRows(AuditFilter filter)
+    {
+        await foreach (var log in _auditLogReader.ExportAsync(filter, HttpContext.RequestAborted))
         {
-            var logs = await _auditLogReader.GetLatestAsync(5000);
-            var normalizedRange = AdminAuditRangeOption.Normalize(range);
-            var filteredByRange = ApplyAuditRange(logs, normalizedRange);
-            var normalizedSearch = NormalizeFilter(search);
-            var normalizedActor = NormalizeFilter(actor);
-            var normalizedOperation = NormalizeOperation(operation);
-            var normalizedSuccess = AdminAuditSuccessOption.Normalize(success);
-            var filtered = ApplyAuditFilters(filteredByRange, normalizedSearch, normalizedActor, normalizedOperation, normalizedSuccess);
-
-            var payload = filtered
-                .OrderByDescending(x => x.TimestampUtc)
-                .Select(log => new
-                {
-                    log.Id,
-                    log.TimestampUtc,
-                    Timestamp = _applicationTime.FormatUtcForDisplay(log.TimestampUtc),
-                    TimeZone = _applicationTime.TimeZoneId,
-                    log.ActorType,
-                    log.ActorIdentifier,
-                    log.Operation,
-                    log.Success,
-                    log.TargetType,
-                    log.TargetId,
-                    log.IpAddress,
-                    log.UserAgent,
-                    log.CorrelationId,
-                    log.Details
-                })
-                .ToList();
-
-            var fileName = $"audit-logs-{normalizedRange}-{_applicationTime.UtcNow:yyyyMMddHHmmss}.json";
-            var json = JsonSerializer.Serialize(payload, new JsonSerializerOptions { WriteIndented = true });
-            return File(System.Text.Encoding.UTF8.GetBytes(json), "application/json", fileName);
+            yield return new
+            {
+                log.Id,
+                log.TimestampUtc,
+                Timestamp = _applicationTime.FormatUtcForDisplay(log.TimestampUtc),
+                TimeZone = _applicationTime.TimeZoneId,
+                log.ActorType,
+                log.ActorIdentifier,
+                log.Operation,
+                log.Success,
+                log.TargetType,
+                log.TargetId,
+                log.IpAddress,
+                log.UserAgent,
+                log.CorrelationId,
+                log.Details
+            };
         }
-        catch (DatabaseOperationException exception)
-        {
-            return StatusCode(StatusCodes.Status503ServiceUnavailable, exception.UserMessage);
-        }
-    }
-
-    private static bool Contains(string? source, string value)
-    {
-        return !string.IsNullOrWhiteSpace(source)
-            && source.Contains(value, StringComparison.OrdinalIgnoreCase);
-    }
-
-    private static bool MatchesDashboardSearch(AdminShareListItemViewModel item, string search)
-    {
-        return string.IsNullOrWhiteSpace(search)
-            || Contains(item.RecipientEmail, search)
-            || Contains(item.SharedUsername, search)
-            || Contains(item.CreatedBy, search);
-    }
-
-    private static bool MatchesDashboardStatus(AdminShareListItemViewModel item, string status)
-    {
-        return AdminShareStatusOption.Normalize(status) switch
-        {
-            AdminShareStatusOption.Active => !item.IsExpired && !item.HasBeenAccessed,
-            AdminShareStatusOption.ExpiringSoon => item.IsExpiringSoon,
-            AdminShareStatusOption.Accessed => item.HasBeenAccessed,
-            AdminShareStatusOption.Expired => item.IsExpired,
-            _ => true
-        };
     }
 
     private static string? NormalizeFilter(string? value)
@@ -419,77 +349,30 @@ public class AdminController : Controller
         return string.IsNullOrWhiteSpace(value) ? AdminAuditOperationOption.All : value.Trim();
     }
 
-    private static List<AuditLog> ApplyAuditFilters(
-        IReadOnlyCollection<AuditLog> logs,
-        string? search,
-        string? actor,
-        string operation,
-        string success)
+    private AuditFilter AuditQuery(string normalizedRange, string? search, string? actor, string operation, string success)
     {
-        return logs.Where(x =>
-                (string.IsNullOrWhiteSpace(actor)
-                    || Contains(x.ActorType, actor)
-                    || Contains(x.ActorIdentifier, actor))
-                && (string.Equals(operation, AdminAuditOperationOption.All, StringComparison.Ordinal)
-                    || string.Equals(x.Operation, operation, StringComparison.OrdinalIgnoreCase))
-                && (AdminAuditSuccessOption.Normalize(success) switch
-                {
-                    AdminAuditSuccessOption.Success => x.Success,
-                    AdminAuditSuccessOption.Failure => !x.Success,
-                    _ => true
-                })
-                && (string.IsNullOrWhiteSpace(search)
-                    || Contains(x.ActorType, search)
-                    || Contains(x.ActorIdentifier, search)
-                    || Contains(x.Operation, search)
-                    || Contains(x.TargetType, search)
-                    || Contains(x.TargetId, search)
-                    || Contains(x.IpAddress, search)
-                    || Contains(x.CorrelationId, search)
-                    || Contains(x.Details, search)))
-            .OrderByDescending(x => x.TimestampUtc)
-            .ToList();
-    }
-
-    private List<AuditLog> ApplyAuditRange(IReadOnlyCollection<AuditLog> logs, string normalizedRange)
-    {
-        var now = _applicationTime.Now;
-        var rangeStartUtc = normalizedRange switch
-        {
-            AdminAuditRangeOption.LastDay => now.AddDays(-1).UtcDateTime,
-            AdminAuditRangeOption.ThisWeek => GetStartOfWeek(now).UtcDateTime,
-            AdminAuditRangeOption.ThisMonth => new DateTimeOffset(now.Year, now.Month, 1, 0, 0, 0, now.Offset).UtcDateTime,
-            AdminAuditRangeOption.Last3Months => now.AddMonths(-3).UtcDateTime,
-            AdminAuditRangeOption.Last6Months => now.AddMonths(-6).UtcDateTime,
-            _ => (DateTime?)null
-        };
-
-        return rangeStartUtc is null
-            ? logs.OrderByDescending(x => x.TimestampUtc).ToList()
-            : logs.Where(x => x.TimestampUtc >= rangeStartUtc.Value)
-                .OrderByDescending(x => x.TimestampUtc)
-                .ToList();
-    }
-
-    private static DateTimeOffset GetStartOfWeek(DateTimeOffset value)
-    {
-        var diff = ((int)value.DayOfWeek - (int)DayOfWeek.Monday + 7) % 7;
-        var start = value.Date.AddDays(-diff);
-        return new DateTimeOffset(start, value.Offset);
+        var rangeStartUtc = AdminAuditRangeOption.StartUtc(normalizedRange, _applicationTime.Now, _applicationTime.TimeZone);
+        return new AuditFilter(rangeStartUtc, search, actor, operation == AdminAuditOperationOption.All ? null : operation,
+            success switch
+            {
+                AdminAuditSuccessOption.Success => true,
+                AdminAuditSuccessOption.Failure => false,
+                _ => null
+            });
     }
 
     private string GetCurrentUserIdentifier()
     {
-                return User.FindFirstValue("preferred_username")
-                             ?? User.FindFirstValue("email")
-                             ?? User.FindFirstValue("upn")
-                             ?? User.FindFirstValue("unique_name")
-                             ?? User.FindFirstValue(ClaimTypes.Name)
-                             ?? User.Identity?.Name
-                             ?? User.FindFirstValue(ClaimTypes.Email)
-                             ?? User.FindFirstValue("oid")
-                             ?? User.FindFirstValue(ClaimTypes.NameIdentifier)
-                             ?? "unknown";
+        return User.FindFirstValue("preferred_username")
+                     ?? User.FindFirstValue("email")
+                     ?? User.FindFirstValue("upn")
+                     ?? User.FindFirstValue("unique_name")
+                     ?? User.FindFirstValue(ClaimTypes.Name)
+                     ?? User.Identity?.Name
+                     ?? User.FindFirstValue(ClaimTypes.Email)
+                     ?? User.FindFirstValue("oid")
+                     ?? User.FindFirstValue(ClaimTypes.NameIdentifier)
+                     ?? "unknown";
     }
 
     private string GetCurrentActorType()

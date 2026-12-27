@@ -5,6 +5,8 @@ public class AdminDashboardViewModel
     public string? ErrorMessage { get; set; }
     public string Search { get; set; } = string.Empty;
     public string SelectedStatus { get; set; } = AdminShareStatusOption.All;
+    public int Page { get; set; } = 1;
+    public int Pages { get; set; } = 1;
     public int ActiveCount { get; set; }
     public int ExpiringSoonCount { get; set; }
     public int AccessedCount { get; set; }
@@ -52,7 +54,7 @@ public static class AdminShareStatusOption
         {
             Active => "Active",
             ExpiringSoon => "Expiring soon",
-            Accessed => "Accessed",
+            Accessed => "Released",
             Expired => "Expired",
             _ => "All statuses"
         };

@@ -1,5 +1,26 @@
 # Release Notes
 
+## v0.9.0
+
+Released 27 December 2026 for .NET 10 LTS.
+
+- Secure shares now support standalone secrets and link-only invitations. The browser checks that it can handle the secret before a one-time release.
+- The **Needs review** queue highlights new and changed responses. Expiry ends access immediately for both senders and recipients.
+- Ownership follows stable account identifiers. Restricted links check an approved Entra account. Auditors can search and export the full matching history.
+- The application limits identifying data in logs, sends separate notification emails and checks database readiness before serving traffic.
+
+See the [application review and validation results](APP_REVIEW_0.8.0.md#remediation-and-validation) for the issues addressed in this update.
+
+### Upgrade checklist
+
+**Upgrading from 0.7.0 or earlier?** Read the [0.8.0 upgrade notes](#v080) first. They cover the rename to SekuraShare, the .NET 10 runtime, database locations, the encryption upgrade and the removal of Azure Key Vault and Azure Table Storage.
+
+1. Stop older writers and back up the database. Keep the current encryption passphrase. Apply migrations through `ReviewState` for the selected provider. Existing links remain subject to expiry and access checks. Avoid mixed-version traffic.
+2. Follow [identity changes](../SekuraShare/README.md#identity-changes-for-upgrades). Configure approved Entra objects and review unresolved links under **Users → Review legacy access**. The initial local administrator is now managed in the database after bootstrap.
+3. Set [audit retention](../SekuraShare/CONFIGURATION.md#logging-and-retention) before starting. Scheduled cleanup prunes audit entries older than 90 days by default, removes legacy per-event metrics while retaining counters and clears identifying fields on released shares. Inspect any historical OIDC diagnostics and previously exported copies.
+4. Use HTTPS with JavaScript and Web Crypto. Update integrations for browser readiness, the protected deletion receipt and immediate expiry. A request can only be extended before expiration. Recheck saved mail templates. Creator notifications require an independently verified address confirmed in **Users**. All existing addresses start unconfirmed.
+5. Configure shared Data Protection keys and verify readiness on every replica. App Service deployment now requires external SQL Server or PostgreSQL. Rehearse the [isolated restore procedure](../SekuraShare/CONFIGURATION.md#restore-an-older-backup-without-reopening-links) before rollback.
+
 ## v0.8.0
 
 The application, solution and output assembly are now named SekuraShare. The runtime baseline is .NET 10.0.16 LTS.

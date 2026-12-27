@@ -45,6 +45,42 @@ public class UsersController : Controller
         return View(BuildEditorModel(new LocalUserEditorViewModel()));
     }
 
+    /// <summary>Review legacy links that lack verified owner or recipient assignments.</summary>
+    [HttpGet]
+    public async Task<IActionResult> LegacyAccess([FromServices] LegacyAccessService service, int page = 1)
+    {
+        return View(await service.GetPageAsync(page, HttpContext.RequestAborted));
+    }
+
+    /// <summary>Require an explicit administrator decision for every previously unresolved identity.</summary>
+    [HttpPost]
+    [ValidateAntiForgeryToken]
+    public async Task<IActionResult> AssignLegacyAccess([FromServices] LegacyAccessService service, string targetType,
+        Guid id, string kind, Guid accountId, bool confirmed, int page = 1)
+    {
+        if (!ModelState.IsValid || !confirmed || id == Guid.Empty || accountId == Guid.Empty
+            || kind is not ("owner" or "recipient") || targetType is not (nameof(SecureShare) or nameof(InformationRequest)))
+        {
+            return BadRequest();
+        }
+
+        if (SignInIdentity.GetOwnerKey(User) is not { } adminKey)
+        {
+            return Forbid();
+        }
+
+        var success = await service.AssignAsync(targetType, id, kind == "recipient", accountId, adminKey, HttpContext.RequestAborted);
+        if (!success)
+        {
+            await _auditLogger.LogAsync("admin", adminKey, "legacy.assignment-denied", false, targetType, id.ToString());
+        }
+
+        TempData["StatusMessage"] = success
+            ? "Assignment recorded."
+            : "No assignment was made. Check the link, account and current assignments.";
+        return RedirectToAction(nameof(LegacyAccess), new { page });
+    }
+
     [HttpPost]
     [ValidateAntiForgeryToken]
     public async Task<IActionResult> Create(LocalUserEditorViewModel model)
@@ -120,6 +156,7 @@ public class UsersController : Controller
             Username = model.Username,
             DisplayName = model.DisplayName,
             Email = model.Email,
+            VerifiedNotificationEmail = model.VerifiedNotificationEmail,
             Roles = model.SelectedRoles,
             IsDisabled = model.IsDisabled,
             IsTotpRequired = model.IsTotpRequired
@@ -132,7 +169,8 @@ public class UsersController : Controller
             return View(BuildEditorModel(model));
         }
 
-        await _auditLogger.LogAsync("admin", actor, "local-user.update", true, targetType: "LocalUser", targetId: id.ToString());
+        await _auditLogger.LogAsync("admin", actor, "local-user.update", true, targetType: "LocalUser", targetId: id.ToString(),
+            details: result.User!.IsNotificationEmailVerified ? "notification-address-confirmed" : "notification-address-unconfirmed");
         await _usageMetricsService.RecordAsync("local-user.update", "admin", actor, relatedId: id.ToString(), details: $"Local user {result.User!.Username} updated.");
         TempData["StatusMessage"] = "User updated.";
         return RedirectToAction(nameof(Edit), new { id });
@@ -279,6 +317,7 @@ public class UsersController : Controller
             Username = user.Username,
             DisplayName = user.DisplayName,
             Email = user.Email,
+            VerifiedNotificationEmail = user.IsNotificationEmailVerified ? user.Email : null,
             SelectedRoles = user.Roles.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries),
             IsDisabled = user.IsDisabled,
             IsSeededAdmin = user.IsSeededAdmin,

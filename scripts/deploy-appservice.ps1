@@ -37,7 +37,7 @@ function Invoke-Az {
 	$output = & az @Args
 	$code = $LASTEXITCODE
 	if ($code -ne 0) {
-		throw "Azure CLI failed (exit $code): az $($Args -join ' ')"
+		throw "Azure CLI failed (exit $code)."
 	}
 
 	return $output
@@ -77,11 +77,14 @@ function ConvertFrom-DotEnvFile {
 
 		$separatorIndex = $trimmed.IndexOf("=")
 		if ($separatorIndex -lt 1) {
-			Write-Warning "Ignoring malformed line in '$Path' (expected KEY=VALUE)"
-			continue
+			throw "Malformed setting in the deployment file (expected KEY=VALUE)."
 		}
 
 		$key = $trimmed.Substring(0, $separatorIndex).Trim()
+		if ($key -notmatch '^[A-Za-z_][A-Za-z0-9._]*$' -or $settings.Contains($key)) {
+			throw "Invalid or duplicate setting in the deployment file."
+		}
+
 		$value = $trimmed.Substring($separatorIndex + 1)
 		if (($value.StartsWith('"') -and $value.EndsWith('"') -and $value.Length -ge 2) -or
 			($value.StartsWith("'") -and $value.EndsWith("'") -and $value.Length -ge 2)) {
@@ -149,6 +152,22 @@ function Get-AppServiceAppSettings {
 	return $result
 }
 
+# App Service's persistent home directory is a network share. Keep databases on a database server.
+function Assert-DurableStorage {
+	param([System.Collections.IDictionary]$Settings)
+
+	$backend = ([string]$Settings["Storage__Backend"]).Trim()
+	$connectionKey = switch -Regex ($backend) {
+		'^(sqlserver|mssql)$' { "SqlServerStorage__ConnectionString" }
+		'^(postgresql|postgres|npgsql)$' { "PostgresqlStorage__ConnectionString" }
+		default { throw "App Service requires external SQL Server or PostgreSQL storage. Migrate any existing SQLite data and verify it before deploying." }
+	}
+
+	if ([string]::IsNullOrWhiteSpace($Settings[$connectionKey])) {
+		throw "The selected App Service database must have a connection configured."
+	}
+}
+
 if (-not (Get-Command az -ErrorAction SilentlyContinue)) {
 	throw "Azure CLI is not installed. Install it first: https://aka.ms/installazurecliwindows"
 }
@@ -173,6 +192,55 @@ $settingsPath = (Resolve-Path $EnvFile).Path
 Write-Host "Loading settings from '$settingsPath'..." -ForegroundColor Cyan
 $settingsObject = ConvertFrom-DotEnvFile -Path $settingsPath
 
+Assert-DurableStorage -Settings $settingsObject
+if ([string]::IsNullOrWhiteSpace($settingsObject["AdminAuth__PasswordHash"]) -or
+	([string]$settingsObject["Encryption__Passphrase"]).Trim().Length -lt 15 -or
+	$settingsObject.Contains("Encryption__NewPassphrase")) {
+	throw "Provide the required admin hash and passphrase. Keep rotation credentials out of App Service."
+}
+
+$projectFile = (Resolve-Path $ProjectPath).Path
+$assemblyName = Get-ProjectAssemblyName -ProjectFile $projectFile
+if ([string]::IsNullOrWhiteSpace($StartupCommand)) {
+	$StartupCommand = "dotnet $assemblyName.dll"
+}
+
+$deployRoot = [IO.Path]::GetFullPath($OutputDirectory, (Get-Location).Path)
+$publishDir = Join-Path $deployRoot ("publish-" + [Guid]::NewGuid().ToString("N"))
+$zipPath = Join-Path $deployRoot "$WebAppName.zip"
+New-Item -Path $publishDir -ItemType Directory -Force | Out-Null
+
+Write-Host "Publishing app from '$projectFile' ($Configuration)..." -ForegroundColor Cyan
+Invoke-CommandStrict -FileName "dotnet" -Arguments @(
+	"publish", $projectFile,
+	"-c", $Configuration,
+	"-o", $publishDir,
+	"--self-contained", "false",
+	"-p:UseAppHost=false",
+	"--nologo"
+)
+
+Write-Host "Packaging deployment artifact..." -ForegroundColor Cyan
+Compress-Archive -Path (Join-Path $publishDir "*") -DestinationPath $zipPath -Force
+
+$archive = [IO.Compression.ZipFile]::OpenRead($zipPath)
+try {
+	foreach ($requiredFile in @("$assemblyName.dll", "$assemblyName.runtimeconfig.json", "$assemblyName.deps.json")) {
+		$entry = $archive.GetEntry($requiredFile)
+		if ($null -eq $entry -or $entry.Length -eq 0) {
+			throw "The deployment package is incomplete."
+		}
+	}
+	foreach ($entry in $archive.Entries) {
+		if ($entry.FullName -match '(^|/)(App_Data/|\.env|key-.*\.xml$)|\.(db|sqlite|sqlite3|pfx|pem|key)($|-)') {
+			throw "The deployment package contains database files or credentials."
+		}
+	}
+}
+finally {
+	$archive.Dispose()
+}
+
 try {
 	Invoke-Az -Args @("account", "show", "--output", "none") | Out-Null
 }
@@ -182,22 +250,23 @@ catch {
 
 Invoke-Az -Args @("account", "set", "--subscription", $SubscriptionId) | Out-Null
 
-$projectFile = (Resolve-Path $ProjectPath).Path
-$assemblyName = Get-ProjectAssemblyName -ProjectFile $projectFile
-if ([string]::IsNullOrWhiteSpace($StartupCommand)) {
-	$StartupCommand = "dotnet $assemblyName.dll"
+$appNames = @()
+$groupExists = Invoke-Az -Args @("group", "exists", "--name", $ResourceGroupName, "--output", "tsv")
+if ($groupExists -eq "true") {
+	$appNames = @(Invoke-Az -Args @("webapp", "list", "--resource-group", $ResourceGroupName, "--query", "[].name", "--output", "tsv"))
 }
-
-$outputRoot = (Resolve-Path ".").Path
-$deployRoot = Join-Path $outputRoot $OutputDirectory
-$publishDir = Join-Path $deployRoot "publish"
-$zipPath = Join-Path $deployRoot "$WebAppName.zip"
-
-if (Test-Path $deployRoot) {
-	Remove-Item -Path $deployRoot -Recurse -Force
+elseif ($groupExists -ne "false") {
+	throw "Could not verify the target resource group."
 }
-
-New-Item -Path $deployRoot -ItemType Directory -Force | Out-Null
+$webAppExists = $appNames -contains $WebAppName
+$existingSettings = @{}
+if ($webAppExists) {
+	$existingSettings = Get-AppServiceAppSettings -ResourceGroupName $ResourceGroupName -WebAppName $WebAppName
+	if ($existingSettings.ContainsKey("Storage__Backend") -or $existingSettings.ContainsKey("Encryption__Passphrase") -or
+		$existingSettings.ContainsKey("SqliteStorage__ConnectionString")) {
+		Assert-DurableStorage -Settings $existingSettings
+	}
+}
 
 Write-Host "Creating/updating resource group '$ResourceGroupName' in '$Location'..." -ForegroundColor Cyan
 Invoke-Az -Args @("group", "create", "--name", $ResourceGroupName, "--location", $Location, "--output", "none") | Out-Null
@@ -212,15 +281,6 @@ Invoke-Az -Args @(
 	"--is-linux",
 	"--output", "none"
 ) | Out-Null
-
-$webAppExists = $false
-try {
-	$existingName = (Invoke-Az -Args @("webapp", "show", "--resource-group", $ResourceGroupName, "--name", $WebAppName, "--query", "name", "--output", "tsv")).Trim()
-	$webAppExists = -not [string]::IsNullOrWhiteSpace($existingName)
-}
-catch {
-	$webAppExists = $false
-}
 
 if (-not $webAppExists) {
 	Write-Host "Creating web app '$WebAppName'..." -ForegroundColor Cyan
@@ -281,6 +341,8 @@ foreach ($key in @($settingsObject.Keys)) {
 $settingsObject["ASPNETCORE_ENVIRONMENT"] = $AppEnvironment
 $settingsObject["ASPNETCORE_URLS"] = "http://+:$AppServicePort"
 $settingsObject["WEBSITES_PORT"] = [string]$AppServicePort
+$settingsObject["WEBSITES_ENABLE_APP_SERVICE_STORAGE"] = "true"
+$settingsObject["DataProtection__KeyRingPath"] = "/home/data/sekurashare/keys"
 $settingsObject["Kestrel__Endpoints__Http__Url"] = "http://+:$AppServicePort"
 
 $settingItems = @(
@@ -293,7 +355,6 @@ $settingItems = @(
 	}
 )
 
-$existingSettings = Get-AppServiceAppSettings -ResourceGroupName $ResourceGroupName -WebAppName $WebAppName
 $staleManagedSettingNames = @()
 foreach ($existingSettingName in $existingSettings.Keys) {
 	$isManagedSetting = $managedSettingExactNames -contains $existingSettingName
@@ -338,7 +399,7 @@ foreach ($entry in $settingsObject.GetEnumerator()) {
 		continue
 	}
 
-	if ([string]$appliedSettings[$key] -ne $expectedValue) {
+	if ([string]$appliedSettings[$key] -cne $expectedValue) {
 		$settingsVerificationFailures += "$key (mismatch)"
 	}
 }
@@ -347,19 +408,6 @@ if ($settingsVerificationFailures.Count -gt 0) {
 	throw "App Service application settings verification failed. Missing or mismatched settings: $($settingsVerificationFailures -join ', ')"
 }
 
-Write-Host "Publishing app from '$projectFile' ($Configuration)..." -ForegroundColor Cyan
-Invoke-CommandStrict -FileName "dotnet" -Arguments @(
-	"publish", $projectFile,
-	"-c", $Configuration,
-	"-o", $publishDir,
-	"--self-contained", "false",
-	"-p:UseAppHost=false",
-	"--nologo"
-)
-
-Write-Host "Packaging deployment artifact..." -ForegroundColor Cyan
-Compress-Archive -Path (Join-Path $publishDir "*") -DestinationPath $zipPath -Force
-
 Write-Host "Deploying package to App Service..." -ForegroundColor Cyan
 Invoke-Az -Args @(
 	"webapp", "deploy",
@@ -367,7 +415,7 @@ Invoke-Az -Args @(
 	"--name", $WebAppName,
 	"--src-path", $zipPath,
 	"--type", "zip",
-	"--clean", "true",
+	"--clean", "false",
 	"--output", "none"
 ) | Out-Null
 

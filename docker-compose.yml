@@ -9,6 +9,7 @@ services:
       - "${SEKURASHARE_PORT:-8080}:8080"
     volumes:
       - sekurashare-data:/app/data
+      - sekurashare-keys:/app/keys
     env_file:
       # Full app configuration (copy .env.template to .env.prod and fill in
       # secrets). Values are used as-is; no variable interpolation is applied.
@@ -16,16 +17,21 @@ services:
       # win over .env.prod.
       - path: .env.prod
         required: false
+        format: raw
       - path: .env.docker
         required: false
+        format: raw
     environment:
       # Shell-exported values win over .env.docker entries; unset variables
       # are ignored, so they never blank out env_file values.
       - AdminAuth__PasswordHash
       - Encryption__Passphrase
       - AdminAuth__Username
+      - DataProtection__KeyRingPath=/app/keys
     restart: unless-stopped
 
 volumes:
   sekurashare-data:
     name: sekurashare-data
+  sekurashare-keys:
+    name: sekurashare-keys

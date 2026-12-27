@@ -13,7 +13,6 @@ namespace SekuraShare.Controllers;
 public class InformationRequestsController : Controller
 {
     private readonly IInformationRequestStore _informationRequestStore;
-    private readonly IAuditLogReader _auditLogReader;
     private readonly IPasswordCryptoService _passwordCryptoService;
     private readonly IAccessCodeService _accessCodeService;
     private readonly IAuditLogger _auditLogger;
@@ -21,88 +20,48 @@ public class InformationRequestsController : Controller
     private readonly IUsageMetricsService _usageMetricsService;
     private readonly ShareOptions _shareOptions;
     private readonly OidcAuthOptions _oidcAuthOptions;
+    private readonly DashboardQueries _dashboards;
     private readonly string _adminRoleName;
 
     public InformationRequestsController(
         IInformationRequestStore informationRequestStore,
-        IAuditLogReader auditLogReader,
         IPasswordCryptoService passwordCryptoService,
         IAccessCodeService accessCodeService,
         IAuditLogger auditLogger,
         IApplicationTime applicationTime,
         IUsageMetricsService usageMetricsService,
+        DashboardQueries dashboards,
         IOptions<ShareOptions> shareOptions,
         IOptions<OidcAuthOptions> oidcAuthOptions)
     {
         _informationRequestStore = informationRequestStore;
-        _auditLogReader = auditLogReader;
         _passwordCryptoService = passwordCryptoService;
         _accessCodeService = accessCodeService;
         _auditLogger = auditLogger;
         _applicationTime = applicationTime;
         _usageMetricsService = usageMetricsService;
+        _dashboards = dashboards;
         _shareOptions = shareOptions.Value;
         _oidcAuthOptions = oidcAuthOptions.Value;
         _adminRoleName = string.IsNullOrWhiteSpace(_oidcAuthOptions.AdminRoleName) ? "Admin" : _oidcAuthOptions.AdminRoleName.Trim();
     }
 
     [HttpGet]
-    public async Task<IActionResult> Index(string? search, string? status = null)
+    public async Task<IActionResult> Index(string? search, string? status = null, int page = 1)
     {
         var normalizedSearch = NormalizeFilter(search) ?? string.Empty;
         var normalizedStatus = AdminInformationRequestStatusOption.Normalize(status);
 
         try
         {
-            var requests = await _informationRequestStore.GetAllInformationRequestsAsync();
-            var nowUtc = _applicationTime.UtcNow;
-            var currentUser = GetCurrentUserIdentifier();
-            var isAdmin = User.IsInRole(_adminRoleName);
-
-            if (!isAdmin)
+            if (SignInIdentity.GetOwnerKey(User) is not { } owner)
             {
-                requests = requests
-                    .Where(x => string.Equals(x.CreatedBy, currentUser, StringComparison.OrdinalIgnoreCase))
-                    .ToList();
+                return Forbid();
             }
 
-            var allItems = requests
-                .OrderByDescending(x => x.CreatedAtUtc)
-                .Select(x => new AdminInformationRequestListItemViewModel
-                {
-                    Id = x.Id,
-                    PartnerEmail = x.PartnerEmail,
-                    CreatedBy = x.CreatedBy,
-                    CreatedAtUtc = x.CreatedAtUtc,
-                    ExpiresAtUtc = x.ExpiresAtUtc,
-                    LastSubmittedAtUtc = x.LastSubmittedAtUtc,
-                    IsExpired = x.ExpiresAtUtc <= nowUtc,
-                    IsExpiringSoon = x.ExpiresAtUtc > nowUtc && x.ExpiresAtUtc <= nowUtc.AddHours(24),
-                    RequireOidcLogin = x.RequireOidcLogin
-                })
-                .ToList();
-
-            var filteredItems = allItems
-                .Where(x => MatchesDashboardSearch(x, normalizedSearch) && MatchesDashboardStatus(x, normalizedStatus))
-                .ToList();
-
-            var auditLogs = await _auditLogReader.GetLatestAsync(5000);
-            var visibleAuditLogs = isAdmin
-                ? auditLogs
-                : auditLogs.Where(x => string.Equals(x.ActorIdentifier, currentUser, StringComparison.OrdinalIgnoreCase)).ToList();
-
-            var model = new AdminInformationRequestDashboardViewModel
-            {
-                ErrorMessage = TempData["ErrorMessage"]?.ToString(),
-                Search = normalizedSearch,
-                SelectedStatus = normalizedStatus,
-                ActiveCount = allItems.Count(x => !x.IsExpired),
-                ExpiringSoonCount = allItems.Count(x => x.IsExpiringSoon),
-                SubmittedCount = allItems.Count(x => x.HasResponse),
-                RevokedCount = visibleAuditLogs.Count(x => x.Success && string.Equals(x.Operation, "information-request.revoke", StringComparison.OrdinalIgnoreCase)),
-                TotalVisibleRequests = allItems.Count,
-                Requests = filteredItems
-            };
+            var model = await _dashboards.RequestsAsync(owner, User.IsInRole(_adminRoleName),
+                _applicationTime.UtcNow, normalizedSearch, normalizedStatus, page, HttpContext.RequestAborted);
+            model.ErrorMessage = TempData["ErrorMessage"]?.ToString();
 
             return View(model);
         }
@@ -135,6 +94,17 @@ public class InformationRequestsController : Controller
             ModelState.AddModelError(nameof(model.RequireOidcLogin), "Microsoft Entra ID sign-in must be enabled before requiring it for request links.");
         }
 
+        var recipientKey = model.RequireOidcLogin ? SignInIdentity.GetRecipientKey(model.PartnerEmail, _oidcAuthOptions) : null;
+        if (model.RequireOidcLogin && _oidcAuthOptions.Enabled && recipientKey is null)
+        {
+            ModelState.AddModelError(nameof(model.PartnerEmail), "This address has no approved Microsoft Entra identity.");
+        }
+
+        if (SignInIdentity.GetOwnerKey(User) is not { } owner)
+        {
+            return Forbid();
+        }
+
         BuildCreateModel(model);
 
         if (!ModelState.IsValid)
@@ -145,7 +115,7 @@ public class InformationRequestsController : Controller
         var accessCode = _accessCodeService.GenerateCode(InformationRequestAccessCodeFormat.Length);
         var token = Convert.ToHexString(Guid.NewGuid().ToByteArray()).ToLowerInvariant();
         var now = _applicationTime.UtcNow;
-        var actorIdentifier = GetCurrentUserIdentifier();
+        var actorIdentifier = owner;
         var actorType = GetCurrentActorType();
 
         var request = new InformationRequest
@@ -159,7 +129,9 @@ public class InformationRequestsController : Controller
             AccessToken = token,
             CreatedAtUtc = now,
             ExpiresAtUtc = now.AddHours(model.ExpiryHours),
-            CreatedBy = actorIdentifier,
+            OwnerKey = owner,
+            RecipientKey = recipientKey,
+            CreatedBy = GetCurrentUserIdentifier(),
             RequireOidcLogin = model.RequireOidcLogin
         };
 
@@ -189,8 +161,8 @@ public class InformationRequestsController : Controller
             true,
             targetType: "InformationRequest",
             targetId: request.Id.ToString(),
-            details: $"Created information request for {request.PartnerEmail} expiring at {_applicationTime.FormatUtcForDisplay(request.ExpiresAtUtc)} ({_applicationTime.TimeZoneId}). requireOidcLogin={request.RequireOidcLogin}");
-        await _usageMetricsService.RecordAsync(DbUsageMetricsService.InformationRequestCreatedKey, actorType, actorIdentifier, relatedId: request.Id.ToString(), details: $"Information request created for {request.PartnerEmail}.");
+            details: null);
+        await _usageMetricsService.RecordAsync(DbUsageMetricsService.InformationRequestCreatedKey, actorType, actorIdentifier);
 
         var link = ApplicationPathHelper.BuildAbsoluteAppUrl(Request, $"/r/{request.AccessToken}");
 
@@ -208,7 +180,11 @@ public class InformationRequestsController : Controller
     [HttpGet]
     public async Task<IActionResult> Details(Guid id)
     {
-        var actorIdentifier = GetCurrentUserIdentifier();
+        if (SignInIdentity.GetOwnerKey(User) is not { } actorIdentifier)
+        {
+            return Forbid();
+        }
+
         try
         {
             var request = await _informationRequestStore.GetInformationRequestByIdAsync(id);
@@ -221,6 +197,11 @@ public class InformationRequestsController : Controller
             {
                 await _auditLogger.LogAsync(GetCurrentActorType(), actorIdentifier, "information-request.details", false, "InformationRequest", id.ToString(), "User attempted to view a request they do not own.");
                 return Forbid();
+            }
+
+            if (request.ExpiresAtUtc <= _applicationTime.UtcNow)
+            {
+                return StatusCode(StatusCodes.Status410Gone);
             }
 
             var model = BuildDetailsModel(request);
@@ -237,10 +218,55 @@ public class InformationRequestsController : Controller
 
     [HttpPost]
     [ValidateAntiForgeryToken]
+    public async Task<IActionResult> Review(Guid id, Guid responseVersion)
+    {
+        if (!ModelState.IsValid || SignInIdentity.GetOwnerKey(User) is not { } owner)
+        {
+            return BadRequest();
+        }
+
+        try
+        {
+            var request = await _informationRequestStore.GetInformationRequestByIdAsync(id);
+            if (request is null || !CanManageRequest(request, owner))
+            {
+                return NotFound();
+            }
+
+            var now = _applicationTime.UtcNow;
+            if (!await _informationRequestStore.TryReviewAsync(id, responseVersion, now))
+            {
+                TempData["ErrorMessage"] = "The response changed, expired or was already reviewed. Check its current status.";
+                return RedirectToAction(nameof(Index));
+            }
+
+            await _auditLogger.LogAsync(GetCurrentActorType(), owner, "information-request.review", true, "InformationRequest", id.ToString());
+            var elapsed = now - request.LastSubmittedAtUtc!.Value;
+            var band = elapsed.TotalHours < 1 ? "under-hour" : elapsed.TotalDays < 1 ? "under-day" : "day-or-more";
+            await _usageMetricsService.RecordAsync($"information-request.review.{band}", "system", "aggregate");
+            return RedirectToAction(nameof(Index), new { status = AdminInformationRequestStatusOption.Pending });
+        }
+        catch (DatabaseOperationException exception)
+        {
+            TempData["ErrorMessage"] = exception.UserMessage;
+            return RedirectToAction(nameof(Index));
+        }
+    }
+
+    [HttpPost]
+    [ValidateAntiForgeryToken]
     public async Task<IActionResult> Extend(Guid id, int extendHours)
     {
-        extendHours = Math.Clamp(extendHours, 1, 168);
-        var actorIdentifier = GetCurrentUserIdentifier();
+        if (!ModelState.IsValid || extendHours is < 1 or > 168)
+        {
+            return BadRequest("Choose a valid extension between 1 and 168 hours.");
+        }
+
+        if (SignInIdentity.GetOwnerKey(User) is not { } actorIdentifier)
+        {
+            return Forbid();
+        }
+
         var actorType = GetCurrentActorType();
 
         try
@@ -259,8 +285,12 @@ public class InformationRequestsController : Controller
             }
 
             var nowUtc = _applicationTime.UtcNow;
-            var baseUtc = request.ExpiresAtUtc > nowUtc ? request.ExpiresAtUtc : nowUtc;
-            var expiry = baseUtc.AddHours(extendHours);
+            if (request.ExpiresAtUtc <= nowUtc)
+            {
+                return StatusCode(StatusCodes.Status410Gone);
+            }
+
+            var expiry = request.ExpiresAtUtc.AddHours(extendHours);
             if (!await _informationRequestStore.TryExtendAsync(id, request.ExpiresAtUtc, expiry))
             {
                 TempData["ErrorMessage"] = "The request changed or was removed. Check its current expiration before extending it.";
@@ -285,7 +315,11 @@ public class InformationRequestsController : Controller
     [ValidateAntiForgeryToken]
     public async Task<IActionResult> Revoke(Guid id)
     {
-        var actorIdentifier = GetCurrentUserIdentifier();
+        if (SignInIdentity.GetOwnerKey(User) is not { } actorIdentifier)
+        {
+            return Forbid();
+        }
+
         var actorType = GetCurrentActorType();
 
         try
@@ -303,7 +337,12 @@ public class InformationRequestsController : Controller
                 return Forbid();
             }
 
-            await _informationRequestStore.DeleteInformationRequestAsync(id);
+            if (!await _informationRequestStore.TryRevokeAsync(request))
+            {
+                TempData["ErrorMessage"] = "The request changed or was removed before revocation. Check its current status.";
+                return RedirectToAction(nameof(Index));
+            }
+
             await _auditLogger.LogAsync(actorType, actorIdentifier, "information-request.revoke", true, "InformationRequest", id.ToString());
             await _usageMetricsService.RecordAsync(DbUsageMetricsService.InformationRequestRevokedKey, actorType, actorIdentifier, relatedId: id.ToString(), details: "Information request revoked.");
 
@@ -344,6 +383,8 @@ public class InformationRequestsController : Controller
             Id = request.Id,
             PartnerEmail = request.PartnerEmail,
             RequestInstructions = request.RequestInstructions,
+            ResponseVersion = request.ResponseVersion,
+            Reviewed = request.ReviewedResponseVersion == request.ResponseVersion,
             PartnerResponse = responsePayload,
             ResponseEncryptionMode = responseEncryptionMode,
             CreatedAtUtc = request.CreatedAtUtc,
@@ -359,32 +400,7 @@ public class InformationRequestsController : Controller
     private bool CanManageRequest(InformationRequest request, string actorIdentifier)
     {
         return User.IsInRole(_adminRoleName)
-            || string.Equals(request.CreatedBy, actorIdentifier, StringComparison.OrdinalIgnoreCase);
-    }
-
-    private static bool Contains(string? source, string value)
-    {
-        return !string.IsNullOrWhiteSpace(source)
-            && source.Contains(value, StringComparison.OrdinalIgnoreCase);
-    }
-
-    private static bool MatchesDashboardSearch(AdminInformationRequestListItemViewModel item, string search)
-    {
-        return string.IsNullOrWhiteSpace(search)
-            || Contains(item.PartnerEmail, search)
-            || Contains(item.CreatedBy, search);
-    }
-
-    private static bool MatchesDashboardStatus(AdminInformationRequestListItemViewModel item, string status)
-    {
-        return AdminInformationRequestStatusOption.Normalize(status) switch
-        {
-            AdminInformationRequestStatusOption.Active => !item.IsExpired,
-            AdminInformationRequestStatusOption.ExpiringSoon => item.IsExpiringSoon,
-            AdminInformationRequestStatusOption.Submitted => item.HasResponse,
-            AdminInformationRequestStatusOption.Expired => item.IsExpired,
-            _ => true
-        };
+            || request.OwnerKey == actorIdentifier;
     }
 
     private static string? NormalizeFilter(string? value)

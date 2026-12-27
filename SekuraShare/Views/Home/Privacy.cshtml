@@ -1,6 +1,25 @@
-﻿@{
-    ViewData["Title"] = "Privacy Policy";
+@using Microsoft.Extensions.Options
+@using SekuraShare.Options
+@inject IOptions<PrivacyOptions> Privacy
+@{
+    ViewData["Title"] = "Privacy";
 }
-<h1>@ViewData["Title"]</h1>
 
-<p>Use this page to detail your site's privacy policy.</p>
+<section class="public-card public-card--wide">
+    <h1 class="page-title">How SekuraShare uses your information</h1>
+    <p>Only send information the recipient needs. Keep links, access codes and extra passwords in separate messages.</p>
+
+    <h2 class="surface-card__title mt-4">Who can read it?</h2>
+    <p>Anyone with the link, matching email and access code can open a share or edit a response. Some links also require signing in with the matching Microsoft Entra ID account. Requesters and administrators can open submitted responses. The service encrypts secrets and responses for storage and can normally decrypt them.</p>
+
+    <h2 class="surface-card__title mt-4">What does an extra password protect?</h2>
+    <p>Your browser encrypts just the secret or response before sending it. Readers need the extra password. The service cannot recover that password. Email addresses, usernames and instructions remain visible to the service. You still need to trust the operator who supplies the browser code.</p>
+
+    <h2 class="surface-card__title mt-4">When does access end?</h2>
+    <p>The server removes a one-time secret when it releases it, even if delivery fails. Responses can be viewed and updated until the request expires or is revoked. Requesters can extend active requests. Revocation deletes the record. Scheduled cleanup deletes expired records. Copies that someone saved or backed up can remain longer.</p>
+
+    <h2 class="surface-card__title mt-4">Activity records and email</h2>
+    <p>For security, the service records actions, times, outcomes and record identifiers. It labels recipient activity as “recipient” and may record account identifiers for staff. Older records may include email addresses, IP addresses and browser details. Administrators and auditors can review and export this history. Scheduled cleanup removes events older than @Privacy.Value.AuditRetentionDays days. Aggregate counts remain.</p>
+    <p>If email notifications are enabled, the sender or administrators may receive a notice when the server releases a share. The service can include the record ID and timing in the notice. It leaves out the secret, access code and recipient email.</p>
+    <p class="mb-0">Ask the organization that sent you the link about its handling of exports, backups, email and network logs, or to request help with your data.</p>
+</section>

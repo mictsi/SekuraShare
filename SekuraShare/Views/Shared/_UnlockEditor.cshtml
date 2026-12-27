@@ -1,0 +1,22 @@
+@model (string Payload, bool IsDraft)
+
+<section class="surface-card form-section information-request-panel information-request-protected" data-client-response-decryption aria-labelledby="responseDecryptHeading">
+    <div class="form-section__header">
+        <h2 class="form-section__title" id="responseDecryptHeading">@(Model.IsDraft ? "Unlock your unsaved draft" : "Provide the extra password to decrypt request")</h2>
+        <p class="form-section__text">Your extra password stays in this tab and will be reused when you save.</p>
+    </div>
+    <textarea id="existingResponseEncryptedPayload" hidden readonly>@Model.Payload</textarea>
+    <div class="field-grid field-grid--compact">
+        <div>
+            <label for="responseDecryptionPassword" class="form-label">Extra password</label>
+            <input type="password" class="form-control" id="responseDecryptionPassword" autocomplete="current-password" aria-describedby="responseDecryptionStatus" />
+        </div>
+        <div class="information-request-decrypt-action">
+            <button type="button" class="btn btn-primary" id="responseDecryptButton">@(Model.IsDraft ? "Unlock draft" : "Decrypt request")</button>
+        </div>
+    </div>
+    <div class="encryption-status d-none" id="responseDecryptionStatus" role="status" aria-live="polite">
+        <span class="encryption-status__spinner" aria-hidden="true"></span>
+        <span data-response-decryption-status-text>Decrypting...</span>
+    </div>
+</section>

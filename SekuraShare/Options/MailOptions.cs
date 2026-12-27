@@ -14,6 +14,6 @@ public class MailOptions
     public string AdminNotificationRecipients { get; set; } = string.Empty;
     public bool NotifyAdminsOnShareAccess { get; set; } = true;
     public bool NotifyCreatorOnShareAccess { get; set; } = true;
-    public string ShareAccessedSubjectTemplate { get; set; } = "Share used: {{SharedUsername}} for {{RecipientEmail}}";
-    public string ShareAccessedBodyTemplate { get; set; } = "A secure share has been used.\n\nShare ID: {{ShareId}}\nCreated by: {{CreatedBy}}\nRecipient: {{RecipientEmail}}\nShared username: {{SharedUsername}}\nAccessed by: {{AccessedBy}}\nAccessed at: {{AccessedAt}}\nExpires at: {{ExpiresAt}}\nTime zone: {{TimeZoneId}}";
+    public string ShareAccessedSubjectTemplate { get; set; } = "One-time share released";
+    public string ShareAccessedBodyTemplate { get; set; } = "A share was released at {{AccessedAt}} ({{TimeZoneId}}). Sign in to check the dashboard. Release does not confirm that the recipient viewed the secret.";
 }

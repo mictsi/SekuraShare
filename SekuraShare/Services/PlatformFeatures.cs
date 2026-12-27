@@ -60,13 +60,13 @@ public interface ILocalUserService
     Task<LocalUserMutationResult> DeleteAsync(Guid id, string actorIdentifier, CancellationToken cancellationToken = default);
     Task<LocalUserMutationResult> ResetPasswordAsync(Guid id, string newPassword, string actorIdentifier, CancellationToken cancellationToken = default);
     Task<LocalUserMutationResult> ChangeOwnPasswordAsync(Guid id, string currentPassword, string newPassword, CancellationToken cancellationToken = default);
-    Task<LocalUserTotpSetupResult> EnsureTotpSetupAsync(Guid id, string actorIdentifier, CancellationToken cancellationToken = default);
+    Task<LocalUserTotpSetupResult> EnsureTotpSetupAsync(Guid id, string actorIdentifier, CancellationToken cancellationToken = default, Guid? expectedStamp = null, bool allowCreate = true);
     Task<LocalUserMutationResult> ConfirmTotpAsync(Guid id, string code, Guid expectedStamp, CancellationToken cancellationToken = default);
     Task<LocalUserMutationResult> VerifyTotpAsync(Guid id, string code, Guid expectedStamp, CancellationToken cancellationToken = default);
     Task<LocalUserMutationResult> RemoveTotpAsync(Guid id, string actorIdentifier, CancellationToken cancellationToken = default);
     Task RecordSuccessfulLoginAsync(Guid id, CancellationToken cancellationToken = default);
-    Task RecordShareCreatedAsync(string actorIdentifier, CancellationToken cancellationToken = default);
-    Task<string?> ResolveEmailAsync(string actorIdentifier, CancellationToken cancellationToken = default);
+    Task RecordShareCreatedAsync(string ownerKey, CancellationToken cancellationToken = default);
+    Task<string?> ResolveEmailAsync(string? ownerKey, CancellationToken cancellationToken = default);
 }
 
 public interface IUsageMetricsService
@@ -117,6 +117,7 @@ public sealed class LocalUserUpsertRequest
     public string Username { get; set; } = string.Empty;
     public string DisplayName { get; set; } = string.Empty;
     public string Email { get; set; } = string.Empty;
+    public string? VerifiedNotificationEmail { get; set; }
     public IReadOnlyCollection<string> Roles { get; set; } = Array.Empty<string>();
     public string? Password { get; set; }
     public bool IsDisabled { get; set; }

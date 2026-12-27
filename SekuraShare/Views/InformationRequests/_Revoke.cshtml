@@ -1,0 +1,9 @@
+@model (Guid Id, string Email, DateTime CreatedAtUtc, bool Compact)
+@{
+    var created = ApplicationTime.FormatUtcForDisplay(Model.CreatedAtUtc);
+}
+<form asp-action="Revoke" method="post" class="@(Model.Compact ? "m-0" : "action-row")"
+      data-confirm="Revoke the request for @Model.Email created on @created? This permanently deletes the link, access code, instructions and any submitted response.">
+    <input type="hidden" name="id" value="@Model.Id" />
+    <button type="submit" class="btn btn-outline-danger @(Model.Compact ? "btn-sm" : null)" data-requires-confirmation disabled>@(Model.Compact ? "Revoke" : "Revoke request")</button>
+</form>

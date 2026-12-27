@@ -27,8 +27,8 @@
     <dl class="dashboard-counts">
         <div><dt>Active</dt><dd>@Model.ActiveCount</dd></div>
         <div><dt>Expiring in 24h</dt><dd>@Model.ExpiringSoonCount</dd></div>
-        <div><dt>Accessed</dt><dd>@Model.AccessedCount</dd></div>
-        <div><dt>Revoked</dt><dd>@Model.RevokedCount</dd></div>
+        <div><dt>Released</dt><dd>@Model.AccessedCount</dd></div>
+        <div><dt>Revoked in audit history</dt><dd>@Model.RevokedCount</dd></div>
     </dl>
     <form method="get" class="filter-toolbar">
         <div class="filter-toolbar__grid">
@@ -99,8 +99,11 @@ else
             {
                 <article class="share-list__row" role="listitem">
                     <div class="share-list__cell share-list__cell--share" data-label="SHARE">
-                        <span class="share-list__primary">@item.RecipientEmail</span>
-                        <span class="share-list__meta">@item.SharedUsername</span>
+                        <span class="share-list__primary">@(item.HasBeenAccessed ? "Released share" : item.RecipientEmail)</span>
+                        @if (item.HasBeenAccessed || !string.IsNullOrWhiteSpace(item.SharedUsername))
+                        {
+                            <span class="share-list__meta">@(item.HasBeenAccessed ? item.Id.ToString("N")[..8] : item.SharedUsername)</span>
+                        }
                         <span class="share-list__meta">Created by @item.CreatedBy</span>
                     </div>
 
@@ -116,7 +119,7 @@ else
                         <span class="share-list__value">@FormatStamp(item.ExpiresAtUtc)</span>
                         @if (item.HasBeenAccessed && item.LastAccessedAtUtc.HasValue)
                         {
-                            <span class="share-list__meta">Opened @FormatStamp(item.LastAccessedAtUtc.Value)</span>
+                            <span class="share-list__meta">Released @FormatStamp(item.LastAccessedAtUtc.Value)</span>
                         }
                     </div>
 
@@ -149,9 +152,9 @@ else
             <span class="summary-card__meta">All shares created since telemetry started.</span>
         </section>
         <section class="surface-card summary-card summary-card--compact">
-            <span class="page-eyebrow">Share opens</span>
+            <span class="page-eyebrow">Share releases</span>
             <span class="summary-card__value">@Model.TotalShareAccessesKpi</span>
-            <span class="summary-card__meta">Successful share retrieval events.</span>
+            <span class="summary-card__meta">The server released the secret. Viewing or saving it cannot be confirmed.</span>
         </section>
         <section class="surface-card summary-card summary-card--compact">
             <span class="page-eyebrow">Admin sign-ins</span>
@@ -165,3 +168,18 @@ else
         </section>
     </div>
 </details>
+
+@if (Model.Pages > 1)
+{
+    <nav class="action-row" aria-label="Results pages">
+        @if (Model.Page > 1)
+        {
+            <a class="btn btn-outline-secondary" asp-action="Index" asp-route-page="@(Model.Page - 1)" asp-route-search="@Model.Search" asp-route-status="@Model.SelectedStatus">Previous</a>
+        }
+        <span>Page @Model.Page of @Model.Pages</span>
+        @if (Model.Page < Model.Pages)
+        {
+            <a class="btn btn-outline-secondary" asp-action="Index" asp-route-page="@(Model.Page + 1)" asp-route-search="@Model.Search" asp-route-status="@Model.SelectedStatus">Next</a>
+        }
+    </nav>
+}

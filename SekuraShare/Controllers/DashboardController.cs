@@ -3,12 +3,19 @@ using Microsoft.AspNetCore.Mvc;
 
 namespace SekuraShare.Controllers;
 
-[Authorize(Policy = "UserOrAdmin")]
-public class DashboardController : Controller
+[Authorize]
+public class DashboardController(IAuthorizationService authorization) : Controller
 {
     [HttpGet]
-    public IActionResult Index()
+    public async Task<IActionResult> Index()
     {
-        return View();
+        if ((await authorization.AuthorizeAsync(User, "UserOrAdmin")).Succeeded)
+        {
+            return View();
+        }
+
+        return (await authorization.AuthorizeAsync(User, "AuditAccess")).Succeeded
+            ? RedirectToAction(nameof(AdminController.Audit), "Admin")
+            : Forbid();
     }
 }

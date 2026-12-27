@@ -9,16 +9,6 @@
     var secretMask = Model.IsClientEncrypted
         ? "Extra password required"
         : new string('*', Math.Max(12, Math.Min(Model.PartnerResponse.Length, 32)));
-    var presetOptions = new (int Hours, string Label)[]
-    {
-        (1, "1 hour"),
-        (4, "4 hours"),
-        (8, "8 hours"),
-        (24, "1 day"),
-        (48, "2 days"),
-        (72, "3 days"),
-        (96, "4 days")
-    };
 }
 
 <div class="page-header">
@@ -80,7 +70,11 @@
         }
     </div>
 
-    @if (!Model.HasResponse)
+    @if (Model.IsExpired)
+    {
+        <p class="form-section__text mb-0">This request has expired. Its response is no longer available.</p>
+    }
+    else if (!Model.HasResponse)
     {
         <p class="form-section__text mb-0">No response has been submitted yet.</p>
     }
@@ -117,40 +111,48 @@
             <button type="button" class="btn btn-outline-secondary" data-copy-target="credentialSecretRaw" data-copy-success="Response copied" @(Model.IsClientEncrypted ? "disabled" : null)>Copy response</button>
         </div>
     }
+    @if (Model.HasResponse && !Model.IsExpired)
+    {
+        @if (Model.Reviewed)
+        {
+            <p class="form-section__text">This version has been reviewed.</p>
+        }
+        else
+        {
+            <form asp-action="Review" method="post" class="action-row">
+                <input type="hidden" name="id" value="@Model.Id" />
+                <input type="hidden" name="responseVersion" value="@Model.ResponseVersion" />
+                <button class="btn btn-primary" type="submit">Mark this version reviewed</button>
+                <span>New edits will return it to Needs review.</span>
+            </form>
+        }
+    }
 </section>
 
-<section class="surface-card form-section">
-    <div class="form-section__header">
-        <h2 class="form-section__title">Extend expiration</h2>
-        <p class="form-section__text">Add time from the current expiration, or from now if the request is already expired but has not been cleaned up.</p>
-    </div>
+@if (!Model.IsExpired)
+{
+    <section class="surface-card form-section">
+        <div class="form-section__header">
+            <h2 class="form-section__title">Extend expiration</h2>
+            <p class="form-section__text">Add time to the current deadline before the request expires.</p>
+        </div>
 
-    <form asp-action="Extend" method="post" class="form-section">
-        <input type="hidden" name="id" value="@Model.Id" />
-        <div class="preset-grid" role="radiogroup" aria-label="Extend expiration by">
-            @foreach (var option in presetOptions)
-            {
-                <label class="preset-option">
-                    <input class="preset-option__input" type="radio" name="extendHours" value="@option.Hours" checked="@(option.Hours == Model.ExtendHours)" />
-                    <span class="preset-option__content">@option.Label</span>
-                </label>
-            }
-        </div>
-        <div class="action-row">
-            <button type="submit" class="btn btn-primary">Extend expiration</button>
-        </div>
-    </form>
-</section>
+        <form asp-action="Extend" method="post" class="form-section">
+            <input type="hidden" name="id" value="@Model.Id" />
+            <partial name="_ExpiryChoices" model="(Model.ExtendHours, (DateTime?)Model.ExpiresAtUtc)" />
+            <div class="action-row">
+                <button type="submit" class="btn btn-primary">Extend expiration</button>
+            </div>
+        </form>
+    </section>
+}
 
 <section class="surface-card surface-card--danger form-section">
     <div class="form-section__header">
         <h2 class="form-section__title">Revoke request</h2>
         <p class="surface-card__subtitle">This permanently removes the request and any submitted response.</p>
     </div>
-    <form asp-action="Revoke" method="post" class="action-row" data-confirm="Revoke this information request? The link, access code, and submitted response will be deleted.">
-        <input type="hidden" name="id" value="@Model.Id" />
-        <button type="submit" class="btn btn-outline-danger">Revoke request</button>
-    </form>
+    <partial name="_Revoke" model="(Model.Id, Model.PartnerEmail, Model.CreatedAtUtc, false)" />
 </section>
 
 @section Scripts {

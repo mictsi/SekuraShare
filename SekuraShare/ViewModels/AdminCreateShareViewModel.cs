@@ -1,4 +1,5 @@
 using System.ComponentModel.DataAnnotations;
+using Microsoft.AspNetCore.Mvc.ModelBinding;
 using SekuraShare.Models;
 
 namespace SekuraShare.ViewModels;
@@ -11,10 +12,9 @@ public class AdminCreateShareViewModel
     [Display(Name = "Recipient email")]
     public string RecipientEmail { get; set; } = string.Empty;
 
-    [Required]
     [StringLength(256, ErrorMessage = "Username cannot exceed 256 characters.")]
-    [Display(Name = "Username")]
-    public string SharedUsername { get; set; } = string.Empty;
+    [Display(Name = "Username (optional)")]
+    public string? SharedUsername { get; set; }
 
     [StringLength(TextInputLimits.MaxPlaintextLength, ErrorMessage = "Password or secret cannot exceed 10000 characters.")]
     [DataType(DataType.MultilineText)]
@@ -32,9 +32,10 @@ public class AdminCreateShareViewModel
     [Display(Name = "Instructions")]
     public string? Instructions { get; set; } = string.Empty;
 
+    [BindRequired]
     [Range(1, 168)]
     [Display(Name = "Expiration")]
-    public int ExpiryHours { get; set; } = 4;
+    public int ExpiryHours { get; set; }
 
     [Display(Name = "Require Microsoft Entra ID sign-in")]
     public bool RequireOidcLogin { get; set; }

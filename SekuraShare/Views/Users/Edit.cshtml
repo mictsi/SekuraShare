@@ -29,7 +29,7 @@
 
 @if (Model.IsSeededAdmin)
 {
-    <div class="alert alert-warning" role="alert">This account is the seeded fallback administrator. The app keeps it as the compatibility bootstrap account.</div>
+    <div class="alert alert-warning" role="alert">Configuration created this administrator when the user directory was empty. Changes here, including password resets and deletion, persist across restarts.</div>
 }
 
 <form method="post" asp-route-id="@Model.Id" class="surface-card form-section">
@@ -47,7 +47,16 @@
             </div>
             <div>
                 <label asp-for="Email" class="form-label"></label>
-                <input asp-for="Email" class="form-control" autocomplete="email" />
+                <input asp-for="Email" class="form-control" autocomplete="email" aria-describedby="notification-help" />
+                <p id="notification-help" class="form-text">For creator notifications, save the address first. Verify it independently and confirm it here. Changing the address or disabling the account clears confirmation.</p>
+                @if (!string.IsNullOrWhiteSpace(Model.Email))
+                {
+                    <label class="toggle-card">
+                        <input type="checkbox" class="form-check-input" name="VerifiedNotificationEmail" value="@Model.Email"
+                               checked="@(Model.VerifiedNotificationEmail == Model.Email)" />
+                        <span>I verified @Model.Email for this user's notifications</span>
+                    </label>
+                }
             </div>
         </div>
 

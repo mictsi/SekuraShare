@@ -2,6 +2,14 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.9.0] - 2026-12-27
+
+- Upgrades from 0.7.0 or earlier also include the [0.8.0 changes](RELEASE_NOTES.md#v080) to runtime, application name, storage and encryption. Back up the database, keep the encryption passphrase and apply migrations through `ReviewState` before resuming traffic.
+- Added immutable owner and recipient bindings, manual legacy access review, single-use deletion receipts and stricter second-factor handling.
+- Added link-only invitations, optional usernames, protected draft retries, a versioned response review queue and database paging for both consoles.
+- Fixed script-failure behavior, deadline selection, expired access, auditor authorization and incomplete exports. Limited diagnostic data and added audit retention with a 90-day default. Creator notifications require confirmation of the saved address in **Users**.
+- Added schema readiness checks, persistent container session keys and offline recovery and passphrase rotation commands. See the [upgrade checklist](RELEASE_NOTES.md#v090).
+
 ## [0.8.0] - 2026-12-12
 
 ### Added

@@ -33,7 +33,8 @@
             </div>
             <div>
                 <label asp-for="Email" class="form-label"></label>
-                <input asp-for="Email" class="form-control" autocomplete="email" />
+                <input asp-for="Email" class="form-control" autocomplete="email" aria-describedby="notification-help" />
+                <p class="form-text" id="notification-help">To enable creator notifications, verify the address and confirm it in the user editor after creation.</p>
                 <span asp-validation-for="Email" class="text-danger"></span>
             </div>
         </div>

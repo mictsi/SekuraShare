@@ -56,40 +56,25 @@ public sealed class DbLocalUserService : ILocalUserService
             async innerCancellationToken =>
             {
                 await using var dbContext = await _dbContextFactory.CreateDbContextAsync(innerCancellationToken);
-                var existing = await dbContext.LocalUsers.SingleOrDefaultAsync(x => x.Username == normalizedUsername, innerCancellationToken);
+                // Configuration bootstraps an empty directory only. Subsequent account changes belong to the database.
+                if (await dbContext.LocalUsers.AnyAsync(innerCancellationToken))
+                {
+                    return;
+                }
+
                 var now = DateTime.UtcNow;
-                var roles = SerializeRoles(NormalizeRoles([_adminRoleName, _userRoleName]));
-
-                if (existing is null)
+                dbContext.LocalUsers.Add(new LocalUser
                 {
-                    dbContext.LocalUsers.Add(new LocalUser
-                    {
-                        Id = Guid.NewGuid(),
-                        Username = normalizedUsername,
-                        DisplayName = normalizedUsername,
-                        Email = string.Empty,
-                        PasswordHash = passwordHash.Trim(),
-                        Roles = roles,
-                        IsDisabled = false,
-                        IsSeededAdmin = true,
-                        IsTotpRequired = false,
-                        CreatedAtUtc = now,
-                        UpdatedAtUtc = now,
-                        LastPasswordResetAtUtc = now
-                    });
-                    await dbContext.SaveChangesAsync(innerCancellationToken);
-                    return;
-                }
-
-                if (!existing.IsSeededAdmin || existing.PasswordHash == passwordHash.Trim())
-                {
-                    return;
-                }
-
-                existing.PasswordHash = passwordHash.Trim();
-                existing.SecurityStamp = Guid.NewGuid();
-                existing.UpdatedAtUtc = now;
-                existing.LastPasswordResetAtUtc = now;
+                    Id = Guid.NewGuid(),
+                    Username = normalizedUsername,
+                    DisplayName = normalizedUsername,
+                    PasswordHash = passwordHash.Trim(),
+                    Roles = SerializeRoles(NormalizeRoles([_adminRoleName, _userRoleName])),
+                    IsSeededAdmin = true,
+                    CreatedAtUtc = now,
+                    UpdatedAtUtc = now,
+                    LastPasswordResetAtUtc = now
+                });
                 await dbContext.SaveChangesAsync(innerCancellationToken);
             },
             cancellationToken);
@@ -118,7 +103,12 @@ public sealed class DbLocalUserService : ILocalUserService
                         updatedSecretCount++;
                     }
 
-                    if (TryEncryptPlaintextTotpSecret(user.PendingTotpSecretEncrypted, out var encryptedPendingTotpSecret))
+                    if (user.PendingTotpSecretEncrypted.Length != 0 && !HasCurrentSetup(user, now))
+                    {
+                        ClearPendingSetup(user);
+                        user.UpdatedAtUtc = now;
+                    }
+                    else if (TryEncryptPlaintextTotpSecret(user.PendingTotpSecretEncrypted, out var encryptedPendingTotpSecret))
                     {
                         user.PendingTotpSecretEncrypted = encryptedPendingTotpSecret;
                         user.UpdatedAtUtc = now;
@@ -126,13 +116,11 @@ public sealed class DbLocalUserService : ILocalUserService
                     }
                 }
 
-                if (updatedSecretCount == 0)
-                {
-                    return;
-                }
-
                 await dbContext.SaveChangesAsync(innerCancellationToken);
-                _logger.LogInformation("Encrypted {TotpSecretCount} legacy local user TOTP secret value(s) at rest.", updatedSecretCount);
+                if (updatedSecretCount > 0)
+                {
+                    _logger.LogInformation("Encrypted {TotpSecretCount} legacy local user TOTP secret value(s) at rest.", updatedSecretCount);
+                }
             },
             cancellationToken);
     }
@@ -332,9 +320,14 @@ public sealed class DbLocalUserService : ILocalUserService
                     }
 
                     user.SecurityStamp = Guid.NewGuid();
+                    ClearPendingSetup(user);
                     user.Username = normalizedUsername;
                     user.DisplayName = NormalizeDisplayName(request.DisplayName, normalizedUsername);
-                    user.Email = NormalizeEmail(request.Email);
+                    var email = NormalizeEmail(request.Email);
+                    user.IsNotificationEmailVerified = !request.IsDisabled && email == user.Email
+                        && email == request.VerifiedNotificationEmail
+                        && System.Net.Mail.MailAddress.TryCreate(email, out var address) && address.Address == email;
+                    user.Email = email;
                     user.Roles = SerializeRoles(normalizedRoles);
                     user.IsDisabled = request.IsDisabled;
                     user.IsTotpRequired = request.IsTotpRequired;
@@ -410,6 +403,7 @@ public sealed class DbLocalUserService : ILocalUserService
                     }
 
                     user.SecurityStamp = Guid.NewGuid();
+                    ClearPendingSetup(user);
                     user.PasswordHash = AdminPasswordHash.Create(newPassword);
                     user.LastPasswordResetAtUtc = DateTime.UtcNow;
                     user.UpdatedAtUtc = DateTime.UtcNow;
@@ -457,6 +451,7 @@ public sealed class DbLocalUserService : ILocalUserService
                     }
 
                     user.SecurityStamp = Guid.NewGuid();
+                    ClearPendingSetup(user);
                     user.PasswordHash = AdminPasswordHash.Create(newPassword);
                     user.LastPasswordResetAtUtc = DateTime.UtcNow;
                     user.UpdatedAtUtc = DateTime.UtcNow;
@@ -472,7 +467,7 @@ public sealed class DbLocalUserService : ILocalUserService
         }
     }
 
-    public async Task<LocalUserTotpSetupResult> EnsureTotpSetupAsync(Guid id, string actorIdentifier, CancellationToken cancellationToken = default)
+    public async Task<LocalUserTotpSetupResult> EnsureTotpSetupAsync(Guid id, string actorIdentifier, CancellationToken cancellationToken = default, Guid? expectedStamp = null, bool allowCreate = true)
     {
         try
         {
@@ -487,15 +482,28 @@ public sealed class DbLocalUserService : ILocalUserService
                         return LocalUserTotpSetupResult.Failed("The selected user could not be found.");
                     }
 
-                    var secretKey = string.IsNullOrWhiteSpace(user.PendingTotpSecretEncrypted)
-                        ? _totpService.GenerateSecretKey()
-                        : _passwordCryptoService.Decrypt(user.PendingTotpSecretEncrypted, SecretPurpose.Totp);
-
-                    if (string.IsNullOrWhiteSpace(user.PendingTotpSecretEncrypted))
+                    if (user.IsDisabled || (expectedStamp.HasValue && user.SecurityStamp != expectedStamp))
                     {
+                        return LocalUserTotpSetupResult.Failed("Your session has expired. Sign in again.");
+                    }
+
+                    var now = DateTime.UtcNow;
+                    string secretKey;
+                    if (HasCurrentSetup(user, now))
+                    {
+                        secretKey = _passwordCryptoService.Decrypt(user.PendingTotpSecretEncrypted, SecretPurpose.Totp);
+                    }
+                    else
+                    {
+                        if (!allowCreate)
+                        {
+                            return LocalUserTotpSetupResult.Failed("Authenticator setup expired. Start setup again.");
+                        }
+
+                        secretKey = _totpService.GenerateSecretKey();
                         user.PendingTotpSecretEncrypted = _passwordCryptoService.Encrypt(secretKey, SecretPurpose.Totp);
-                        user.PendingTotpCreatedAtUtc = DateTime.UtcNow;
-                        user.UpdatedAtUtc = DateTime.UtcNow;
+                        user.PendingTotpCreatedAtUtc = now;
+                        user.UpdatedAtUtc = now;
                         await dbContext.SaveChangesAsync(innerCancellationToken);
                     }
 
@@ -538,8 +546,7 @@ public sealed class DbLocalUserService : ILocalUserService
                     user.SecurityStamp = Guid.NewGuid();
                     user.TotpConfirmedAtUtc = null;
                     user.LastTotpTimeStepMatched = null;
-                    user.PendingTotpSecretEncrypted = string.Empty;
-                    user.PendingTotpCreatedAtUtc = null;
+                    ClearPendingSetup(user);
                     user.LastTotpResetAtUtc = DateTime.UtcNow;
                     user.UpdatedAtUtc = DateTime.UtcNow;
                     await dbContext.SaveChangesAsync(innerCancellationToken);
@@ -575,10 +582,9 @@ public sealed class DbLocalUserService : ILocalUserService
             cancellationToken);
     }
 
-    public async Task RecordShareCreatedAsync(string actorIdentifier, CancellationToken cancellationToken = default)
+    public async Task RecordShareCreatedAsync(string ownerKey, CancellationToken cancellationToken = default)
     {
-        var normalizedUsername = NormalizeUsername(actorIdentifier);
-        if (string.IsNullOrWhiteSpace(normalizedUsername))
+        if (!SignInIdentity.TryGetLocalOwnerId(ownerKey, out var userId))
         {
             return;
         }
@@ -588,7 +594,7 @@ public sealed class DbLocalUserService : ILocalUserService
             async innerCancellationToken =>
             {
                 await using var dbContext = await _dbContextFactory.CreateDbContextAsync(innerCancellationToken);
-                var user = await dbContext.LocalUsers.SingleOrDefaultAsync(x => x.Username == normalizedUsername, innerCancellationToken);
+                var user = await dbContext.LocalUsers.SingleOrDefaultAsync(x => x.Id == userId, innerCancellationToken);
                 if (user is null)
                 {
                     return;
@@ -602,26 +608,20 @@ public sealed class DbLocalUserService : ILocalUserService
             cancellationToken);
     }
 
-    public async Task<string?> ResolveEmailAsync(string actorIdentifier, CancellationToken cancellationToken = default)
+    public async Task<string?> ResolveEmailAsync(string? ownerKey, CancellationToken cancellationToken = default)
     {
-        if (string.IsNullOrWhiteSpace(actorIdentifier))
+        if (!SignInIdentity.TryGetLocalOwnerId(ownerKey, out var userId))
         {
             return null;
         }
 
-        if (actorIdentifier.Contains('@', StringComparison.Ordinal))
-        {
-            return actorIdentifier.Trim().ToLowerInvariant();
-        }
-
-        var normalizedUsername = NormalizeUsername(actorIdentifier);
         return await ExecuteReadAsync(
             "resolve local user email",
             async innerCancellationToken =>
             {
                 await using var dbContext = await _dbContextFactory.CreateDbContextAsync(innerCancellationToken);
                 return await dbContext.LocalUsers
-                    .Where(x => x.Username == normalizedUsername)
+                    .Where(x => x.Id == userId && !x.IsDisabled && x.IsNotificationEmailVerified && x.Email != string.Empty)
                     .Select(x => x.Email)
                     .SingleOrDefaultAsync(innerCancellationToken);
             },
@@ -649,9 +649,9 @@ public sealed class DbLocalUserService : ILocalUserService
         {
             await ExecuteWriteAsync(operationName, operation, cancellationToken);
         }
-        catch (DatabaseOperationException exception)
+        catch (DatabaseOperationException)
         {
-            _logger.LogWarning(exception, "Best-effort local user database operation {OperationName} failed. {DiagnosticMessage}", operationName, exception.DiagnosticMessage);
+            _logger.LogWarning("Best-effort local user database operation {OperationName} failed.", operationName);
         }
     }
 
@@ -691,8 +691,7 @@ public sealed class DbLocalUserService : ILocalUserService
                         user.TotpSecretEncrypted = user.PendingTotpSecretEncrypted;
                         user.SecurityStamp = Guid.NewGuid();
                         user.TotpConfirmedAtUtc = DateTime.UtcNow;
-                        user.PendingTotpSecretEncrypted = string.Empty;
-                        user.PendingTotpCreatedAtUtc = null;
+                        ClearPendingSetup(user);
                     }
 
                     user.LastTotpTimeStepMatched = timeStepMatched;
@@ -791,9 +790,9 @@ public sealed class DbLocalUserService : ILocalUserService
 
         if (confirmSetup)
         {
-            if (string.IsNullOrWhiteSpace(user.PendingTotpSecretEncrypted))
+            if (!HasCurrentSetup(user, DateTime.UtcNow))
             {
-                errorMessage = "Authenticator app setup is required.";
+                errorMessage = "Authenticator setup expired. Start setup again.";
                 return null;
             }
 
@@ -814,6 +813,19 @@ public sealed class DbLocalUserService : ILocalUserService
         }
 
         return _passwordCryptoService.Decrypt(user.TotpSecretEncrypted, SecretPurpose.Totp);
+    }
+
+    /// <summary>A pending key is usable only within the fixed enrollment window.</summary>
+    private static bool HasCurrentSetup(LocalUser user, DateTime now) =>
+        !string.IsNullOrWhiteSpace(user.PendingTotpSecretEncrypted)
+        && user.PendingTotpCreatedAtUtc is { } created
+        && created <= now && now - created < LocalSessionValidator.EnrollmentLifetime;
+
+    /// <summary>Clear both values together on every change of account credentials.</summary>
+    private static void ClearPendingSetup(LocalUser user)
+    {
+        user.PendingTotpSecretEncrypted = string.Empty;
+        user.PendingTotpCreatedAtUtc = null;
     }
 
     private bool TryEncryptPlaintextTotpSecret(string storedValue, out string encryptedValue)
@@ -868,6 +880,7 @@ public sealed class DbLocalUserService : ILocalUserService
             Username = source.Username,
             DisplayName = source.DisplayName,
             Email = source.Email,
+            IsNotificationEmailVerified = source.IsNotificationEmailVerified,
             PasswordHash = source.PasswordHash,
             Roles = source.Roles,
             IsDisabled = source.IsDisabled,

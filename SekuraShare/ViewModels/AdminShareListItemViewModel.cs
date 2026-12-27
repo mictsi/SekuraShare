@@ -16,6 +16,6 @@ public class AdminShareListItemViewModel
     public bool HasBeenAccessed => LastAccessedAtUtc.HasValue;
     public string AccessModeLabel => RequireOidcLogin ? "Microsoft Entra ID + email + code" : "Email + code";
     public string AccessModeTone => RequireOidcLogin ? "entra" : "standard";
-    public string StatusLabel => IsExpired ? "Expired" : IsExpiringSoon ? "Expiring soon" : HasBeenAccessed ? "Accessed" : "Active";
+    public string StatusLabel => IsExpired ? "Expired" : IsExpiringSoon ? "Expiring soon" : HasBeenAccessed ? "Released" : "Active";
     public string StatusTone => IsExpired ? "expired" : IsExpiringSoon ? "warning" : HasBeenAccessed ? "accessed" : "active";
 }

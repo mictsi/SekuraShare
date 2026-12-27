@@ -164,8 +164,9 @@ $dockerSettings["Application__EnableHttpsRedirection"] = "false"
 $dockerSettings["ASPNETCORE_ENVIRONMENT"] = $AppEnvironment
 $dockerSettings["ASPNETCORE_URLS"] = "http://+:$ContainerPort"
 $dockerSettings["Kestrel__Endpoints__Http__Url"] = "http://+:$ContainerPort"
+$dockerSettings["DataProtection__KeyRingPath"] = "/app/keys"
 
-$useSqliteVolume = $flattenedSettings["Storage__Backend"] -eq "sqlite"
+$useSqliteVolume = $flattenedSettings["Storage__Backend"] -in @($null, "", "sqlite", "sqllite")
 
 $httpsEndpointKeys = @(
 	foreach ($key in $flattenedSettings.Keys) {
@@ -189,6 +190,7 @@ $startScriptRepoRelativePath = [IO.Path]::GetRelativePath($repoRoot, $startScrip
 $composeFileRepoRelativePath = [IO.Path]::GetRelativePath($repoRoot, $composeFilePath)
 $composeBuildContext = ConvertTo-ComposePath -Path ([IO.Path]::GetRelativePath($outputPath, $repoRoot))
 $volumeName = (Get-DockerSafeName -Value "$ServiceName-data")
+$keysVolumeName = (Get-DockerSafeName -Value "$ServiceName-keys")
 $generatedTimestamp = Get-Date -Format "yyyy-MM-dd HH:mm:ssK"
 
 $startScriptLines = [System.Collections.Generic.List[string]]::new()
@@ -216,6 +218,7 @@ $startScriptLines.Add("")
 $startScriptLines.Add('docker_args=(')
 $startScriptLines.Add('  run')
 $startScriptLines.Add('  --env-file "$ENV_FILE"')
+$startScriptLines.Add(('  --volume "{0}:/app/keys"' -f $keysVolumeName))
 $startScriptLines.Add('  --publish "${HOST_PORT}:${CONTAINER_PORT}"')
 $startScriptLines.Add('  --restart unless-stopped')
 $startScriptLines.Add(')')
@@ -258,11 +261,15 @@ $composeLines.Add("    ports:")
 $composeLines.Add(("      - {0}" -f (ConvertTo-YamlSingleQuotedScalar -Value ("{0}:{1}" -f $HostPort, $ContainerPort))))
 $composeLines.Add("    restart: unless-stopped")
 
+$composeLines.Add("    volumes:")
+$composeLines.Add(("      - {0}" -f (ConvertTo-YamlSingleQuotedScalar -Value ("{0}:/app/keys" -f $keysVolumeName))))
 if ($useSqliteVolume) {
-	$composeLines.Add("    volumes:")
 	$composeLines.Add(("      - {0}" -f (ConvertTo-YamlSingleQuotedScalar -Value ("{0}:/app/data" -f $volumeName))))
-	$composeLines.Add("")
-	$composeLines.Add("volumes:")
+}
+$composeLines.Add("")
+$composeLines.Add("volumes:")
+$composeLines.Add(("  {0}:" -f $keysVolumeName))
+if ($useSqliteVolume) {
 	$composeLines.Add(("  {0}:" -f $volumeName))
 }
 

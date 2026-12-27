@@ -25,6 +25,38 @@ public static class AdminAuditRangeOption
         return AllValues.Contains(normalized, StringComparer.Ordinal) ? normalized : All;
     }
 
+    public static DateTime? StartUtc(string normalizedRange, DateTimeOffset now, TimeZoneInfo zone)
+    {
+        if (normalizedRange == LastDay)
+        {
+            return now.UtcDateTime.AddDays(-1);
+        }
+
+        var local = TimeZoneInfo.ConvertTime(now, zone).DateTime;
+        var start = normalizedRange switch
+        {
+            ThisWeek => local.Date.AddDays(-(((int)local.DayOfWeek + 6) % 7)),
+            ThisMonth => new DateTime(local.Year, local.Month, 1),
+            Last3Months => local.AddMonths(-3),
+            Last6Months => local.AddMonths(-6),
+            _ => (DateTime?)null
+        };
+        if (start is not DateTime boundary)
+        {
+            return null;
+        }
+
+        // Include the first occurrence of a repeated boundary, or the first valid time after a gap.
+        while (zone.IsInvalidTime(boundary))
+        {
+            boundary = boundary.AddMinutes(1);
+        }
+
+        return zone.IsAmbiguousTime(boundary)
+            ? new DateTimeOffset(boundary, zone.GetAmbiguousTimeOffsets(boundary).Max()).UtcDateTime
+            : TimeZoneInfo.ConvertTimeToUtc(boundary, zone);
+    }
+
     public static string GetLabel(string value)
     {
         return Normalize(value) switch

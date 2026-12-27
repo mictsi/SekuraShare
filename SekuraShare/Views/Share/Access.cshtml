@@ -1,11 +1,11 @@
 @model SekuraShare.ViewModels.ShareAccessViewModel
 @{
-    ViewData["Title"] = "Access Shared Password";
+    ViewData["Title"] = "Open a Secure Share";
 }
 
 <section class="public-card public-card--compact">
     <div class="page-eyebrow">Secure access</div>
-    <h1 class="page-title">Access shared credentials</h1>
+    <h1 class="page-title">Open a secure share</h1>
     @if (Model.RequireOidcLogin)
     {
         <p class="page-subtitle">This share requires Microsoft Entra ID sign-in. Continue with the signed-in account that matches the recipient email, then enter the access code.</p>
@@ -15,12 +15,12 @@
         <p class="page-subtitle">Enter your email and the access code from the sender.</p>
     }
 
-    <p class="form-text">You can open this share once. Have any extra password ready before unlocking it.</p>
+    <p class="form-text">Have any extra password from the sender ready. The link stops working as soon as the server releases the secret, even if the connection drops or you cannot decrypt it.</p>
 
-    <form asp-action="Access" method="post" class="mt-4">
+    <form asp-action="Access" method="post" class="mt-4" data-share-access>
         <div asp-validation-summary="ModelOnly" class="alert alert-danger app-validation-summary" role="alert"></div>
         <input asp-for="Token" type="hidden" />
-        <input asp-for="RequireOidcLogin" type="hidden" />
+        <input type="hidden" name="BrowserReady" value="false" autocomplete="off" disabled />
 
         <div class="mb-3">
             <label asp-for="Email" class="form-label"></label>
@@ -35,12 +35,14 @@
             <span asp-validation-for="Code" class="text-danger"></span>
         </div>
 
-        <button type="submit" class="btn btn-primary">Unlock credentials</button>
+        <p data-browser-status class="form-text" role="status">Checking browser support. If this message stays here, enable JavaScript or try a current browser over HTTPS. This check leaves the link available.</p>
+        <button type="submit" class="btn btn-primary" disabled>Open one-time share</button>
     </form>
 
-    <p class="public-card__trust">Already opened the share? Ask the sender for a new link and code.</p>
+    <p class="public-card__trust">If delivery fails, ask the sender for a new link and code.</p>
 </section>
 
 @section Scripts {
     <partial name="_ValidationScriptsPartial" />
+    <script src="~/js/share-client-encryption.js" asp-append-version="true"></script>
 }

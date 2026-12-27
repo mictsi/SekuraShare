@@ -371,7 +371,12 @@
 		const message = form.getAttribute("data-confirm");
 		if (message && !window.confirm(message)) {
 			event.preventDefault();
+			event.submitter?.focus();
 		}
+	});
+
+	document.querySelectorAll("form[data-confirm] [data-requires-confirmation]").forEach(function (button) {
+		button.disabled = false;
 	});
 
 	document.querySelectorAll("[data-secret-source]").forEach(function (container) {
@@ -380,4 +385,5 @@
 
 	document.querySelectorAll("[data-password-policy]").forEach(updatePasswordInput);
 	document.querySelectorAll("[data-password-confirm-for]").forEach(updatePasswordConfirmation);
+	document.querySelector("form[data-share-access]")?.setAttribute("data-viewer-ready", "true");
 })();

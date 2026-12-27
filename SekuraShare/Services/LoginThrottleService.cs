@@ -77,6 +77,11 @@ public sealed class LoginThrottleService(
             {
                 // Retry from the winning revision.
             }
+            catch (DbUpdateException exception) when (exception.InnerException is Microsoft.Data.Sqlite.SqliteException { SqliteErrorCode: 5 or 6 })
+            {
+                // A competing SQLite writer refused this reservation. Re-read the current revision.
+                await Task.Delay(TimeSpan.FromMilliseconds(10 * (retry + 1)));
+            }
             catch (DbUpdateException) when (inserting)
             {
                 if (!await db.LoginAttempts.AnyAsync(x => x.AccountKey == key))

@@ -6,20 +6,17 @@
 flowchart TD
     S1["1. User signs in"] --> S2["2. User creates a secure share"]
     S2 --> S3["3. App generates a secure link and access code"]
-    S3 --> S4["4. User sends recipient, link, and expiration by email"]
-    S4 --> S4A["5. User sends access code by SMS"]
-    S4A --> S5["6. Recipient opens link (/s/{token})"]
-    S5 --> S6["7. Recipient enters email and access code"]
-    S6 --> S6A{"8. Extra password required?"}
-    S6A -->|Yes| S6B["9. Recipient enters extra password (browser decrypt)"]
-    S6A -->|No| S7["10. App verifies details"]
-    S6B --> S7
-    S7 --> S8["11. App shows username, secret text, and instructions"]
-    S8 --> S9["12. Recipient clicks: I have retrieved the password. Delete the password"]
-    S9 --> S10{"13. Recipient confirms in dialog?"}
-    S10 -->|Yes| S11["14. App deletes the password"]
-    S10 -->|No| S12["15. Password remains until expiry"]
-    S12 --> S13["16. Share expires automatically after set time"]
+    S3 --> S4["Sender shares the invitation, code and any extra password separately"]
+    S4 --> S5["Recipient opens the link over HTTPS"]
+    S5 --> S6{"Browser ready?"}
+    S6 -->|No| S7["Try a supported browser. The share remains available"]
+    S6 -->|Yes| S8["Server verifies identity, code, expiry and availability"]
+    S8 -->|Approved| S9["Server releases once and clears the secret and code hash"]
+    S9 --> S10{"Browser encryption enabled?"}
+    S10 -->|Yes| S11["Enter the extra password on this page"]
+    S10 -->|No| S12["Save the secret before closing"]
+    S11 --> S12
+    S12 --> S13["Optionally remove remaining details within ten minutes"]
 ```
 
 ## Information request flow
@@ -37,8 +34,10 @@ flowchart TD
     R7 -->|No| R9["10. Partner enters the requested information"]
     R8 --> R10["11. App saves the response (server- or browser-encrypted)"]
     R9 --> R10
-    R10 --> R11["12. Requester reviews the response, extends, or revokes"]
-    R11 --> R12["13. Request expires and is cleaned up automatically"]
+    R10 --> R11["New version enters Needs review"]
+    R11 --> R12["Requester marks this version reviewed"]
+    R12 -->|Partner revises before expiry| R10
+    R12 --> R13["Access ends at expiry or revocation"]
 ```
 
 ## Local sign-in with second factor
@@ -59,4 +58,3 @@ flowchart TD
     L7 --> L6
     L8 --> L9
 ```
-</content>

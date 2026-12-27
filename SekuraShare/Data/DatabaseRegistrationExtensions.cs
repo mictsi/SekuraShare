@@ -1,6 +1,7 @@
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
+using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.Extensions.Options;
 using Npgsql.EntityFrameworkCore.PostgreSQL.Infrastructure;
 using SekuraShare.Options;
@@ -24,32 +25,32 @@ public static class DatabaseRegistrationExtensions
         switch (backend)
         {
             case StorageOptions.SqliteBackend:
-            {
-                var sqliteOptions = configuration.GetSection(SqliteStorageOptions.SectionName).Get<SqliteStorageOptions>() ?? new SqliteStorageOptions();
-                var connectionString = ResolveConnectionString(sqliteOptions.ConnectionString, SqliteStorageOptions.SectionName, backend);
-                EnsureSqliteDatabasePath(connectionString);
-                services.AddSingleton(CreateSqliteDbContextOptions(connectionString));
-                services.AddSingleton<ISekuraShareDbContextFactory, SekuraShareDbContextFactory<SqliteSekuraShareDbContext>>();
-                break;
-            }
+                {
+                    var sqliteOptions = configuration.GetSection(SqliteStorageOptions.SectionName).Get<SqliteStorageOptions>() ?? new SqliteStorageOptions();
+                    var connectionString = ResolveConnectionString(sqliteOptions.ConnectionString, SqliteStorageOptions.SectionName, backend);
+                    EnsureSqliteDatabasePath(connectionString);
+                    services.AddSingleton(CreateSqliteDbContextOptions(connectionString));
+                    services.AddSingleton<ISekuraShareDbContextFactory, SekuraShareDbContextFactory<SqliteSekuraShareDbContext>>();
+                    break;
+                }
 
             case StorageOptions.SqlServerBackend:
-            {
-                var sqlServerOptions = configuration.GetSection(SqlServerStorageOptions.SectionName).Get<SqlServerStorageOptions>() ?? new SqlServerStorageOptions();
-                var connectionString = ResolveConnectionString(sqlServerOptions.ConnectionString, SqlServerStorageOptions.SectionName, backend);
-                services.AddSingleton(CreateSqlServerDbContextOptions(connectionString));
-                services.AddSingleton<ISekuraShareDbContextFactory, SekuraShareDbContextFactory<SqlServerSekuraShareDbContext>>();
-                break;
-            }
+                {
+                    var sqlServerOptions = configuration.GetSection(SqlServerStorageOptions.SectionName).Get<SqlServerStorageOptions>() ?? new SqlServerStorageOptions();
+                    var connectionString = ResolveConnectionString(sqlServerOptions.ConnectionString, SqlServerStorageOptions.SectionName, backend);
+                    services.AddSingleton(CreateSqlServerDbContextOptions(connectionString));
+                    services.AddSingleton<ISekuraShareDbContextFactory, SekuraShareDbContextFactory<SqlServerSekuraShareDbContext>>();
+                    break;
+                }
 
             case StorageOptions.PostgresqlBackend:
-            {
-                var postgresqlOptions = configuration.GetSection(PostgresqlStorageOptions.SectionName).Get<PostgresqlStorageOptions>() ?? new PostgresqlStorageOptions();
-                var connectionString = ResolveConnectionString(postgresqlOptions.ConnectionString, PostgresqlStorageOptions.SectionName, backend);
-                services.AddSingleton(CreatePostgresqlDbContextOptions(connectionString));
-                services.AddSingleton<ISekuraShareDbContextFactory, SekuraShareDbContextFactory<PostgresqlSekuraShareDbContext>>();
-                break;
-            }
+                {
+                    var postgresqlOptions = configuration.GetSection(PostgresqlStorageOptions.SectionName).Get<PostgresqlStorageOptions>() ?? new PostgresqlStorageOptions();
+                    var connectionString = ResolveConnectionString(postgresqlOptions.ConnectionString, PostgresqlStorageOptions.SectionName, backend);
+                    services.AddSingleton(CreatePostgresqlDbContextOptions(connectionString));
+                    services.AddSingleton<ISekuraShareDbContextFactory, SekuraShareDbContextFactory<PostgresqlSekuraShareDbContext>>();
+                    break;
+                }
         }
 
         RegisterPlatformServices(services);
@@ -140,24 +141,47 @@ public static class DatabaseRegistrationExtensions
                 DatabaseOperationPurpose.Startup,
                 new Func<CancellationToken, Task>(startupOperation.ApplyMigrationsAsync),
                 cancellationToken);
-
-            return;
         }
 
-        var canConnect = await databaseOperationRunner.ExecuteAsync(
-            "startup connectivity probe",
+        var ready = await databaseOperationRunner.ExecuteAsync(
+            "startup schema probe",
             DatabaseOperationPurpose.HealthCheck,
-            new Func<CancellationToken, Task<bool>>(startupOperation.CanConnectAsync),
+            startupOperation.IsReadyAsync,
             cancellationToken);
 
-        if (!canConnect)
+        if (!ready)
         {
             throw new DatabaseOperationException(
-                "startup connectivity probe",
-                "The application could not connect to the configured database.",
-                "Database connectivity probe returned false.",
-                true);
+                "startup schema probe",
+                "The database is unavailable or its schema does not match this release.",
+                "The database readiness probe failed. Check connectivity and applied migrations.",
+                false);
         }
+    }
+
+    // Validate the physical schema too. A restore can retain history while losing a table or column.
+    internal static async Task<bool> IsSchemaReadyAsync(this SekuraShareDbContext db, CancellationToken cancellationToken)
+    {
+        if (!await db.Database.CanConnectAsync(cancellationToken))
+        {
+            return false;
+        }
+
+        var applied = await db.Database.GetAppliedMigrationsAsync(cancellationToken);
+        if (!db.Database.GetMigrations().SequenceEqual(applied, StringComparer.Ordinal))
+        {
+            return false;
+        }
+
+        // The identifiers come exclusively from the EF model. No application data is read.
+        var sql = db.GetService<ISqlGenerationHelper>();
+        var probes = db.Model.GetRelationalModel().Tables.Select(table =>
+        {
+            var columns = string.Join(", ", table.Columns.Select(column => "t." + sql.DelimitIdentifier(column.Name)));
+            return $"SELECT 1 FROM (SELECT {columns} FROM {sql.DelimitIdentifier(table.Name, table.Schema)} AS t) AS probe WHERE 1 = 0";
+        });
+        await db.Database.ExecuteSqlRawAsync(string.Join(" UNION ALL ", probes), cancellationToken);
+        return true;
     }
 
     private sealed class StartupDatabaseOperation
@@ -173,12 +197,17 @@ public static class DatabaseRegistrationExtensions
         {
             await using var dbContext = await _dbContextFactory.CreateDbContextAsync(cancellationToken);
             await dbContext.Database.MigrateAsync(cancellationToken);
+            if (dbContext.Database.IsSqlite())
+            {
+                // EF enables WAL for newly created files. Upgraded files can still use rollback journals.
+                await dbContext.Database.ExecuteSqlRawAsync("PRAGMA journal_mode=WAL", cancellationToken);
+            }
         }
 
-        public async Task<bool> CanConnectAsync(CancellationToken cancellationToken)
+        public async Task<bool> IsReadyAsync(CancellationToken cancellationToken)
         {
             await using var dbContext = await _dbContextFactory.CreateDbContextAsync(cancellationToken);
-            return await dbContext.Database.CanConnectAsync(cancellationToken);
+            return await dbContext.IsSchemaReadyAsync(cancellationToken);
         }
     }
 

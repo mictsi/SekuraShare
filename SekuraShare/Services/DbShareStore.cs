@@ -76,21 +76,62 @@ public class DbShareStore : IShareStore
             cancellationToken);
     }
 
-    public Task<bool> TryConsumeAsync(SecureShare share, DateTime now, CancellationToken cancellationToken = default)
+    public async Task<bool> TryConsumeAsync(SecureShare share, DateTime now, CancellationToken cancellationToken = default)
     {
-        return ExecuteWriteAsync("consume secure share", async ct =>
+        var consumptionId = Guid.NewGuid();
+        bool consumed;
+        try
+        {
+            consumed = await ExecuteWriteAsync("consume secure share", async ct =>
+            {
+                await using var db = await _dbContextFactory.CreateDbContextAsync(ct);
+                return await db.SecureShares
+                    .Where(x => x.Id == share.Id && x.AccessCodeHash == share.AccessCodeHash
+                        && x.LastAccessedAtUtc == null && x.ExpiresAtUtc > now
+                        && (x.AccessPausedUntilUtc == null || x.AccessPausedUntilUtc <= now))
+                    .ExecuteUpdateAsync(update => update
+                        .SetProperty(x => x.ConsumptionId, consumptionId)
+                        .SetProperty(x => x.LastAccessedAtUtc, now)
+                        .SetProperty(x => x.EncryptedPassword, string.Empty)
+                        .SetProperty(x => x.AccessCodeHash, string.Empty)
+                        .SetProperty(x => x.RecipientKey, (string?)null)
+                        .SetProperty(x => x.RecipientEmail, string.Empty)
+                        .SetProperty(x => x.SharedUsername, string.Empty)
+                        .SetProperty(x => x.Instructions, string.Empty)
+                        .SetProperty(x => x.FailedAccessAttempts, 0)
+                        .SetProperty(x => x.AccessPausedUntilUtc, (DateTime?)null), ct) == 1;
+            }, cancellationToken);
+        }
+        catch (DatabaseOperationException exception) when (exception.IsTransient)
+        {
+            // Only this attempt's marker can establish that a lost commit acknowledgment was ours.
+            consumed = await ExecuteReadAsync("verify share release", async ct =>
+            {
+                await using var db = await _dbContextFactory.CreateDbContextAsync(ct);
+                return await db.SecureShares.AnyAsync(x => x.Id == share.Id && x.ConsumptionId == consumptionId, ct);
+            }, cancellationToken);
+            if (!consumed)
+            {
+                throw;
+            }
+        }
+
+        if (consumed)
+        {
+            share.ConsumptionId = consumptionId;
+        }
+
+        return consumed;
+    }
+
+    public Task<bool> DeleteConsumedAsync(Guid id, Guid consumptionId, CancellationToken cancellationToken = default)
+    {
+        return ExecuteWriteAsync("remove released share", async ct =>
         {
             await using var db = await _dbContextFactory.CreateDbContextAsync(ct);
             return await db.SecureShares
-                .Where(x => x.Id == share.Id && x.AccessCodeHash == share.AccessCodeHash
-                    && x.LastAccessedAtUtc == null && x.ExpiresAtUtc > now
-                    && (x.AccessPausedUntilUtc == null || x.AccessPausedUntilUtc <= now))
-                .ExecuteUpdateAsync(update => update
-                    .SetProperty(x => x.LastAccessedAtUtc, now)
-                    .SetProperty(x => x.EncryptedPassword, string.Empty)
-                    .SetProperty(x => x.AccessCodeHash, string.Empty)
-                    .SetProperty(x => x.FailedAccessAttempts, 0)
-                    .SetProperty(x => x.AccessPausedUntilUtc, (DateTime?)null), ct) == 1;
+                .Where(x => x.Id == id && x.LastAccessedAtUtc != null && x.ConsumptionId == consumptionId)
+                .ExecuteDeleteAsync(ct) == 1;
         }, cancellationToken);
     }
 
@@ -109,6 +150,18 @@ public class DbShareStore : IShareStore
         }, cancellationToken);
     }
 
+    public Task<bool> TryRevokeAsync(SecureShare expected, CancellationToken cancellationToken = default)
+    {
+        return ExecuteWriteAsync("revoke Share", async ct =>
+        {
+            await using var db = await _dbContextFactory.CreateDbContextAsync(ct);
+            var released = expected.LastAccessedAtUtc.HasValue;
+            return await db.SecureShares
+                .Where(x => x.Id == expected.Id && x.LastAccessedAtUtc.HasValue == released)
+                .ExecuteDeleteAsync(ct) == 1;
+        }, cancellationToken);
+    }
+
     public async Task DeleteShareAsync(Guid id, CancellationToken cancellationToken = default)
     {
         await ExecuteWriteAsync(
@@ -122,6 +175,20 @@ public class DbShareStore : IShareStore
                     .ExecuteDeleteAsync(innerCancellationToken);
             },
             cancellationToken);
+    }
+
+    public Task<(int Total, int Unused)> DeleteExpiredBatchAsync(DateTime utcNow, CancellationToken cancellationToken)
+    {
+        return ExecuteWriteAsync("delete expired shares batch", async ct =>
+        {
+            await using var db = await _dbContextFactory.CreateDbContextAsync(ct);
+            var expired = db.SecureShares.Where(x => x.ExpiresAtUtc <= utcNow);
+            var unused = await expired.Where(x => x.LastAccessedAtUtc == null)
+                .OrderBy(x => x.ExpiresAtUtc).ThenBy(x => x.Id).Take(500).ExecuteDeleteAsync(ct);
+            var released = await expired.Where(x => x.LastAccessedAtUtc != null)
+                .OrderBy(x => x.ExpiresAtUtc).ThenBy(x => x.Id).Take(500).ExecuteDeleteAsync(ct);
+            return (unused + released, unused);
+        }, cancellationToken);
     }
 
     public async Task<int> DeleteExpiredSharesAsync(DateTime utcNow, CancellationToken cancellationToken = default)
@@ -170,6 +237,8 @@ public class DbShareStore : IShareStore
             CreatedAtUtc = EnsureUtc(share.CreatedAtUtc),
             ExpiresAtUtc = EnsureUtc(share.ExpiresAtUtc),
             LastAccessedAtUtc = EnsureUtc(share.LastAccessedAtUtc),
+            RecipientKey = share.RecipientKey,
+            OwnerKey = share.OwnerKey,
             CreatedBy = share.CreatedBy ?? string.Empty,
             RequireOidcLogin = share.RequireOidcLogin,
             FailedAccessAttempts = Math.Max(0, share.FailedAccessAttempts),

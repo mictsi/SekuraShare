@@ -102,9 +102,22 @@ public class DbInformationRequestStore : IInformationRequestStore
                     && (x.AccessPausedUntilUtc == null || x.AccessPausedUntilUtc <= now))
                 .ExecuteUpdateAsync(update => update
                     .SetProperty(x => x.ResponseVersion, version)
+                    .SetProperty(x => x.ReviewedResponseVersion, (Guid?)null)
                     .SetProperty(x => x.LastSubmittedAtUtc, now)
                     .SetProperty(x => x.EncryptedPartnerResponse, request.EncryptedPartnerResponse)
                     .SetProperty(x => x.ResponseEncryptionMode, request.ResponseEncryptionMode), ct) == 1;
+        }, cancellationToken);
+    }
+
+    public Task<bool> TryReviewAsync(Guid id, Guid expectedVersion, DateTime now, CancellationToken cancellationToken = default)
+    {
+        return ExecuteWriteAsync("review current response", async ct =>
+        {
+            await using var db = await _dbContextFactory.CreateDbContextAsync(ct);
+            return await db.InformationRequests
+                .Where(x => x.Id == id && x.ResponseVersion == expectedVersion && x.LastSubmittedAtUtc != null
+                    && x.ReviewedResponseVersion != expectedVersion && x.ExpiresAtUtc > now)
+                .ExecuteUpdateAsync(update => update.SetProperty(x => x.ReviewedResponseVersion, expectedVersion), ct) == 1;
         }, cancellationToken);
     }
 
@@ -113,7 +126,7 @@ public class DbInformationRequestStore : IInformationRequestStore
         return ExecuteWriteAsync("extend information request", async ct =>
         {
             await using var db = await _dbContextFactory.CreateDbContextAsync(ct);
-            return await db.InformationRequests.Where(x => x.Id == id && x.ExpiresAtUtc == expectedExpiry)
+            return await db.InformationRequests.Where(x => x.Id == id && x.ExpiresAtUtc == expectedExpiry && x.ExpiresAtUtc > DateTime.UtcNow)
                 .ExecuteUpdateAsync(update => update.SetProperty(x => x.ExpiresAtUtc, expiry), ct) == 1;
         }, cancellationToken);
     }
@@ -130,6 +143,17 @@ public class DbInformationRequestStore : IInformationRequestStore
                     .SetProperty(x => x.AccessPausedUntilUtc, x =>
                         (x.AccessPausedUntilUtc == null ? x.FailedAccessAttempts + 1 : 1) >= limit ? pauseUntil : (DateTime?)null), ct);
             return await row.Select(x => x.AccessPausedUntilUtc).SingleOrDefaultAsync(ct);
+        }, cancellationToken);
+    }
+
+    public Task<bool> TryRevokeAsync(InformationRequest expected, CancellationToken cancellationToken = default)
+    {
+        return ExecuteWriteAsync("revoke InformationRequest", async ct =>
+        {
+            await using var db = await _dbContextFactory.CreateDbContextAsync(ct);
+            return await db.InformationRequests
+                .Where(x => x.Id == expected.Id && x.ResponseVersion == expected.ResponseVersion)
+                .ExecuteDeleteAsync(ct) == 1;
         }, cancellationToken);
     }
 
@@ -159,6 +183,7 @@ public class DbInformationRequestStore : IInformationRequestStore
 
                 return await dbContext.InformationRequests
                     .Where(x => x.ExpiresAtUtc <= normalizedUtcNow)
+                    .OrderBy(x => x.ExpiresAtUtc).ThenBy(x => x.Id).Take(500)
                     .ExecuteDeleteAsync(innerCancellationToken);
             },
             cancellationToken);
@@ -194,6 +219,8 @@ public class DbInformationRequestStore : IInformationRequestStore
             CreatedAtUtc = EnsureUtc(request.CreatedAtUtc),
             ExpiresAtUtc = EnsureUtc(request.ExpiresAtUtc),
             LastSubmittedAtUtc = EnsureUtc(request.LastSubmittedAtUtc),
+            RecipientKey = request.RecipientKey,
+            OwnerKey = request.OwnerKey,
             CreatedBy = request.CreatedBy ?? string.Empty,
             RequireOidcLogin = request.RequireOidcLogin,
             FailedAccessAttempts = Math.Max(0, request.FailedAccessAttempts),

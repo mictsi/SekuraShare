@@ -20,11 +20,11 @@ Both workflows use expiring links, a separate access code, auditing, and optiona
 
 1. Sign in and open **Secure shares**.
 2. Create a secure share.
-3. Enter the recipient email, username or account name, secret, optional instructions, and expiration time.
+3. Enter the recipient email, optional username, secret, optional instructions, and expiration time.
 4. Choose access controls, such as Microsoft Entra ID sign-in or extra-password protection.
 5. Send the generated share link and the separate access code through different channels.
 
-The dashboard lets senders monitor active shares, see whether a share has been opened, check expiration, and revoke shares that should no longer be usable. Standard users see only shares they created; admins see all.
+The dashboard lets senders monitor active shares, see when the server released a share, check expiration, and revoke shares that should no longer be usable. Standard users see only shares they created; admins see all.
 
 ### What A Recipient Does
 
@@ -46,7 +46,7 @@ Unlocking the share consumes the code and removes the stored secret. Keep this p
 3. Optionally require Microsoft Entra ID sign-in for the partner.
 4. Send the generated request link and the separate 15-character access code through different channels.
 
-The dashboard shows active, expiring-soon, submitted, and revoked counts. The requester can open a request's details to read the submitted response, extend its expiration, or revoke it.
+Open **Needs review** to find new and changed submissions. Mark the current version reviewed when finished. Before expiry the requester can read the response or extend the deadline. Revoking a request deletes the submitted response.
 
 ### What A Partner Does
 
@@ -59,13 +59,13 @@ If the response is protected with browser-side encryption, the partner enters th
 
 ## Signing In
 
-- **Local admin** — the configured administrator account, usable as break-glass access.
+- **Local admin** — the initial administrator created in an empty local directory.
 - **Local users** — accounts an administrator creates and manages.
-- **Microsoft Entra ID (OIDC)** — optional single sign-on, mapped to `Admin`, `User`, and `Auditor` roles by group membership.
+- **Microsoft Entra ID (OIDC)** — optional single sign-on, with configured group mappings for admins and users and an app role for auditors.
 
 Local accounts can require a **second factor** after the password step:
 
-- **Authenticator app (TOTP)** — set up with a QR code, manual key, and provisioning URI that can be printed for safekeeping.
+- **Authenticator app (TOTP)** — set up with a QR code, manual key, and provisioning URI. Keep these private.
 - **Passkeys (WebAuthn/FIDO2)** — registered from the user's profile and usable in place of an authenticator code.
 
 A user with both methods chooses one at sign-in. Administrators can reset a user's authenticator or remove their passkeys if a device is lost. Repeated failed password attempts pause sign-in for that account.

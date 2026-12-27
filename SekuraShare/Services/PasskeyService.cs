@@ -21,9 +21,9 @@ public interface IPasskeyService
 
     /// <summary>Creates assertion options limited to the user's registered passkeys, or null when none exist.</summary>
     Task<string?> BeginAssertionAsync(Guid localUserId, CancellationToken cancellationToken = default);
-    Task<PasskeyOperationResult> CompleteAssertionAsync(Guid localUserId, string optionsJson, string assertionResponseJson, CancellationToken cancellationToken = default);
+    Task<PasskeyOperationResult> CompleteAssertionAsync(Guid localUserId, string optionsJson, string assertionResponseJson, CancellationToken cancellationToken = default, Guid? expectedStamp = null);
 
-    Task<PasskeyOperationResult> RemovePasskeyAsync(Guid localUserId, Guid passkeyId, CancellationToken cancellationToken = default);
+    Task<PasskeyOperationResult> RemovePasskeyAsync(Guid localUserId, Guid passkeyId, CancellationToken cancellationToken = default, Guid? expectedStamp = null);
     Task<int> RemoveAllPasskeysAsync(Guid localUserId, CancellationToken cancellationToken = default);
 }
 
@@ -152,9 +152,9 @@ public sealed class PasskeyService : IPasskeyService
                 }
             }, cancellationToken);
         }
-        catch (Fido2VerificationException exception)
+        catch (Fido2VerificationException)
         {
-            return PasskeyOperationResult.Failed($"Passkey registration failed: {exception.Message}");
+            return PasskeyOperationResult.Failed("Passkey registration failed.");
         }
 
         var normalizedDisplayName = (displayName ?? string.Empty).Trim();
@@ -227,7 +227,7 @@ public sealed class PasskeyService : IPasskeyService
         return options.ToJson();
     }
 
-    public async Task<PasskeyOperationResult> CompleteAssertionAsync(Guid localUserId, string optionsJson, string assertionResponseJson, CancellationToken cancellationToken = default)
+    public async Task<PasskeyOperationResult> CompleteAssertionAsync(Guid localUserId, string optionsJson, string assertionResponseJson, CancellationToken cancellationToken = default, Guid? expectedStamp = null)
     {
         AssertionOptions options;
         AuthenticatorAssertionRawResponse? assertionResponse;
@@ -241,29 +241,33 @@ public sealed class PasskeyService : IPasskeyService
             return PasskeyOperationResult.Failed("The passkey sign-in response could not be read.");
         }
 
-        if (assertionResponse is null)
+        if (assertionResponse?.RawId is not { Length: > 0 })
         {
             return PasskeyOperationResult.Failed("The passkey sign-in response could not be read.");
         }
 
         var credentialId = Base64Url.EncodeToString(assertionResponse.RawId);
-        var passkey = await _databaseOperationRunner.ExecuteAsync(
+        var credential = await _databaseOperationRunner.ExecuteAsync(
             "load local user passkey by credential",
             DatabaseOperationPurpose.Read,
             async innerCancellationToken =>
             {
                 await using var dbContext = await _dbContextFactory.CreateDbContextAsync(innerCancellationToken);
-                return await dbContext.LocalUserPasskeys
-                    .AsNoTracking()
-                    .SingleOrDefaultAsync(x => x.CredentialId == credentialId, innerCancellationToken);
+                return await (from key in dbContext.LocalUserPasskeys.AsNoTracking()
+                              join user in dbContext.LocalUsers on key.LocalUserId equals user.Id
+                              where key.LocalUserId == localUserId && key.CredentialId == credentialId && !user.IsDisabled
+                              select new { Passkey = key, user.SecurityStamp })
+                    .SingleOrDefaultAsync(innerCancellationToken);
             },
             cancellationToken);
 
-        if (passkey is null || passkey.LocalUserId != localUserId)
+        if (credential is null || credential.Passkey.CredentialId != credentialId
+            || (expectedStamp.HasValue && credential.SecurityStamp != expectedStamp))
         {
             return PasskeyOperationResult.Failed("This passkey is not registered for the account.");
         }
 
+        var passkey = credential.Passkey;
         VerifyAssertionResult verifyResult;
         try
         {
@@ -274,37 +278,38 @@ public sealed class PasskeyService : IPasskeyService
                 StoredPublicKey = Convert.FromBase64String(passkey.PublicKey),
                 StoredSignatureCounter = (uint)Math.Max(0, passkey.SignatureCounter),
                 IsUserHandleOwnerOfCredentialIdCallback = (parameters, _) =>
-                    Task.FromResult(new Guid(parameters.UserHandle).Equals(localUserId))
+                    Task.FromResult(parameters.UserHandle is { Length: 16 } && new Guid(parameters.UserHandle).Equals(localUserId))
             }, cancellationToken);
         }
-        catch (Fido2VerificationException exception)
+        catch (Fido2VerificationException)
         {
-            return PasskeyOperationResult.Failed($"Passkey verification failed: {exception.Message}");
+            return PasskeyOperationResult.Failed("Passkey verification failed.");
         }
 
-        await _databaseOperationRunner.ExecuteAsync(
+        var updated = await _databaseOperationRunner.ExecuteAsync(
             "record local user passkey sign-in",
             DatabaseOperationPurpose.Write,
             async innerCancellationToken =>
             {
                 await using var dbContext = await _dbContextFactory.CreateDbContextAsync(innerCancellationToken);
-                var storedPasskey = await dbContext.LocalUserPasskeys
-                    .SingleOrDefaultAsync(x => x.Id == passkey.Id, innerCancellationToken);
-                if (storedPasskey is null)
-                {
-                    return;
-                }
-
-                storedPasskey.SignatureCounter = verifyResult.SignCount;
-                storedPasskey.LastUsedAtUtc = DateTime.UtcNow;
-                await dbContext.SaveChangesAsync(innerCancellationToken);
+                return await dbContext.LocalUserPasskeys
+                    .Where(key => key.Id == passkey.Id && key.LocalUserId == localUserId
+                        && key.CredentialId == passkey.CredentialId && key.PublicKey == passkey.PublicKey
+                        && key.SignatureCounter == passkey.SignatureCounter
+                        && dbContext.LocalUsers.Any(user => user.Id == key.LocalUserId && !user.IsDisabled
+                            && user.SecurityStamp == credential.SecurityStamp))
+                    .ExecuteUpdateAsync(update => update
+                        .SetProperty(key => key.SignatureCounter, (long)verifyResult.SignCount)
+                        .SetProperty(key => key.LastUsedAtUtc, DateTime.UtcNow), innerCancellationToken);
             },
             cancellationToken);
 
-        return PasskeyOperationResult.Success(passkey);
+        return updated == 1
+            ? PasskeyOperationResult.Success(passkey)
+            : PasskeyOperationResult.Failed("Your passkey or session has changed. Sign in again.");
     }
 
-    public async Task<PasskeyOperationResult> RemovePasskeyAsync(Guid localUserId, Guid passkeyId, CancellationToken cancellationToken = default)
+    public async Task<PasskeyOperationResult> RemovePasskeyAsync(Guid localUserId, Guid passkeyId, CancellationToken cancellationToken = default, Guid? expectedStamp = null)
     {
         return await _databaseOperationRunner.ExecuteAsync(
             "remove local user passkey",
@@ -312,6 +317,12 @@ public sealed class PasskeyService : IPasskeyService
             async innerCancellationToken =>
             {
                 await using var dbContext = await _dbContextFactory.CreateDbContextAsync(innerCancellationToken);
+                var user = await dbContext.LocalUsers.SingleOrDefaultAsync(x => x.Id == localUserId, innerCancellationToken);
+                if (user is null || user.IsDisabled || (expectedStamp.HasValue && user.SecurityStamp != expectedStamp))
+                {
+                    return PasskeyOperationResult.Failed("Your session has expired. Sign in again.");
+                }
+
                 var passkey = await dbContext.LocalUserPasskeys
                     .SingleOrDefaultAsync(x => x.Id == passkeyId && x.LocalUserId == localUserId, innerCancellationToken);
                 if (passkey is null)
@@ -319,9 +330,16 @@ public sealed class PasskeyService : IPasskeyService
                     return PasskeyOperationResult.Failed("The selected passkey could not be found.");
                 }
 
+                if (user.IsTotpRequired && (user.TotpConfirmedAtUtc is null || string.IsNullOrWhiteSpace(user.TotpSecretEncrypted))
+                    && !await dbContext.LocalUserPasskeys.AnyAsync(x => x.LocalUserId == localUserId && x.Id != passkeyId, innerCancellationToken))
+                {
+                    return PasskeyOperationResult.Failed("Add another passkey or confirm an authenticator app before removing your last passkey.");
+                }
+
+                user.SecurityStamp = Guid.NewGuid();
                 dbContext.LocalUserPasskeys.Remove(passkey);
                 await dbContext.SaveChangesAsync(innerCancellationToken);
-                return PasskeyOperationResult.Success(passkey);
+                return new PasskeyOperationResult(true, Passkey: passkey, SecurityStamp: user.SecurityStamp);
             },
             cancellationToken);
     }
@@ -334,6 +352,12 @@ public sealed class PasskeyService : IPasskeyService
             async innerCancellationToken =>
             {
                 await using var dbContext = await _dbContextFactory.CreateDbContextAsync(innerCancellationToken);
+                var user = await dbContext.LocalUsers.SingleOrDefaultAsync(x => x.Id == localUserId, innerCancellationToken);
+                if (user is null)
+                {
+                    return 0;
+                }
+
                 var passkeys = await dbContext.LocalUserPasskeys
                     .Where(x => x.LocalUserId == localUserId)
                     .ToListAsync(innerCancellationToken);
@@ -342,6 +366,9 @@ public sealed class PasskeyService : IPasskeyService
                     return 0;
                 }
 
+                user.SecurityStamp = Guid.NewGuid();
+                user.PendingTotpSecretEncrypted = string.Empty;
+                user.PendingTotpCreatedAtUtc = null;
                 dbContext.LocalUserPasskeys.RemoveRange(passkeys);
                 await dbContext.SaveChangesAsync(innerCancellationToken);
                 return passkeys.Count;

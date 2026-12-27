@@ -8,4 +8,5 @@ public class AdminShareCreatedViewModel
     public string AccessCode { get; set; } = string.Empty;
     public DateTime ExpiresAtUtc { get; set; }
     public bool RequireOidcLogin { get; set; }
+    public bool IsClientEncrypted { get; set; }
 }

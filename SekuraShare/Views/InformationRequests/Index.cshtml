@@ -27,8 +27,9 @@
     <dl class="dashboard-counts">
         <div><dt>Active</dt><dd>@Model.ActiveCount</dd></div>
         <div><dt>Expiring in 24h</dt><dd>@Model.ExpiringSoonCount</dd></div>
+        <div><dt><a asp-action="Index" asp-route-status="pending">Needs review</a></dt><dd>@Model.PendingCount</dd></div>
         <div><dt>Responses</dt><dd>@Model.SubmittedCount</dd></div>
-        <div><dt>Revoked</dt><dd>@Model.RevokedCount</dd></div>
+        <div><dt>Revoked in audit history</dt><dd>@Model.RevokedCount</dd></div>
     </dl>
     <form method="get" class="filter-toolbar">
         <div class="filter-toolbar__grid">
@@ -118,6 +119,10 @@ else
                             </td>
                             <td>
                                 <div class="status-badge-list" aria-label="Request status">
+                                    @if (item.NeedsReview)
+                                    {
+                                        <span class="status-badge status-badge--warning">Needs review</span>
+                                    }
                                     @foreach (var statusBadge in item.StatusBadges)
                                     {
                                         <span class="status-badge status-badge--@statusBadge.Tone">@statusBadge.Label</span>
@@ -126,11 +131,11 @@ else
                             </td>
                             <td>
                                 <div class="inline-actions request-table__actions">
-                                    <a class="btn btn-outline-secondary btn-sm" asp-action="Details" asp-route-id="@item.Id">View</a>
-                                    <form asp-action="Revoke" method="post" class="m-0" data-confirm="Revoke this information request? The link and access code will stop working immediately.">
-                                        <input type="hidden" name="id" value="@item.Id" />
-                                        <button type="submit" class="btn btn-outline-danger btn-sm">Revoke</button>
-                                    </form>
+                                    @if (!item.IsExpired)
+                                    {
+                                        <a class="btn btn-outline-secondary btn-sm" asp-action="Details" asp-route-id="@item.Id">View</a>
+                                    }
+                                    <partial name="_Revoke" model="(item.Id, item.PartnerEmail, item.CreatedAtUtc, true)" />
                                 </div>
                             </td>
                         </tr>
@@ -139,4 +144,19 @@ else
             </table>
         </div>
     </section>
+}
+
+@if (Model.Pages > 1)
+{
+    <nav class="action-row" aria-label="Results pages">
+        @if (Model.Page > 1)
+        {
+            <a class="btn btn-outline-secondary" asp-action="Index" asp-route-page="@(Model.Page - 1)" asp-route-search="@Model.Search" asp-route-status="@Model.SelectedStatus">Previous</a>
+        }
+        <span>Page @Model.Page of @Model.Pages</span>
+        @if (Model.Page < Model.Pages)
+        {
+            <a class="btn btn-outline-secondary" asp-action="Index" asp-route-page="@(Model.Page + 1)" asp-route-search="@Model.Search" asp-route-status="@Model.SelectedStatus">Next</a>
+        }
+    </nav>
 }

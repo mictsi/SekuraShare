@@ -3,7 +3,7 @@
 ![.NET](https://img.shields.io/badge/.NET-10-512BD4?logo=dotnet)
 [![Build](https://github.com/mictsi/SekuraShare/actions/workflows/build.yml/badge.svg)](https://github.com/mictsi/SekuraShare/actions/workflows/build.yml)
 
-Application version [0.8.0](../docs/RELEASE_NOTES.md#v080)
+Application version [0.9.0](../docs/RELEASE_NOTES.md#v090)
 
 Secure exchange for external users with:
 
@@ -18,6 +18,16 @@ Secure exchange for external users with:
 - Per-share and per-request failed access attempt pause controls
 - Optional browser-side secret/response encryption with an extra password
 - Audit logging (with filtering and JSON export) for admin, user, and system operations
+
+## Identity changes for upgrades
+
+Apply the `ReviewState` migration for your provider before starting the new version. Schedule all replicas together. Existing Entra and pending sign-in sessions require a fresh sign-in.
+
+1. Set the exact HTTPS issuer in `OidcAuth__Authority`. For Entra use `https://login.microsoftonline.com/<tenant-guid>/v2.0`. Approve each recipient address and its tenant object ID using [the recipient configuration guide](CONFIGURATION.md#entra-recipient-access). With no approved entries, Entra sign-in still works, but Entra-restricted links cannot be issued or opened.
+2. In **Users → Review legacy access**, verify each unexpired legacy link before assigning a local owner or an approved Entra recipient. Old creator labels cannot prove account ownership. Administrators retain management access until expiry. An Entra-only legacy link remains blocked for its recipient until assignment. Other recipients can continue using their existing links and codes until expiry. Revoke and reissue uncertain links.
+3. Manage the original administrator in **Users** or **My profile**. Configuration seeds the initial account only when the local directory is empty. Restarting preserves password changes, renames, disabled status and deletion. Keep a second enabled administrator for recovery.
+4. Remove `OidcAuth__LogTokensForTroubleshooting` from existing deployments. It has no effect. If previously enabled, review historical audit records, exports, backups and forwarded logs as sensitive data, restrict access and revoke exposed sessions.
+5. For creator notifications, verify each current local owner’s email independently and confirm it in **Users**. Previously stored addresses start unconfirmed.
 
 ## Run
 
@@ -76,7 +86,7 @@ Keys below are written as configuration paths (`Section:Key`); in `.env` files r
 - `Application:AuthenticationSlidingExpiration`: when `true`, refreshes the session timeout while the user remains active.
 - `Kestrel:Endpoints:Http:Url`: HTTP host+port (example: `http://0.0.0.0:5099`).
 - `Storage:Backend`: selected storage backend (`sqlite`, `sqlserver`, `postgresql`).
-- `DatabaseResilience:MaxAttempts`: total database attempts before failing a request or startup check (default `3`).
+- `DatabaseResilience:MaxAttempts`: maximum attempts for reads and startup checks (default `3`).
 - `DatabaseResilience:DelayMilliseconds`: wait time between database retry attempts (default `1000`).
 - `SqliteStorage:ConnectionString`: SQLite connection string.
 - `SqliteStorage:ApplyMigrationsOnStartup`: applies pending EF Core migrations when `Storage:Backend=sqlite`. SQLite uses EF Core migration locking; if startup migration is interrupted, clear the `__EFMigrationsLock` table before retrying or apply migrations out of process.
@@ -90,7 +100,7 @@ Keys below are written as configuration paths (`Section:Key`); in `.env` files r
 - `OidcAuth:Authority`: OIDC authority/issuer URL.
 - `OidcAuth:ClientId`: OIDC client ID.
 - `OidcAuth:ClientSecret`: OIDC client secret.
-- `OidcAuth:LogTokensForTroubleshooting`: when `true`, writes OIDC tokens to audit logs for troubleshooting.
+- `OidcAuth:Recipients` approves one email and one Entra object ID per entry.
 - `OidcAuth:CallbackPath`: OIDC callback path (default `/signin-oidc`).
 - `OidcAuth:SignedOutCallbackPath`: post-logout callback path.
 - `OidcAuth:RequireHttpsMetadata`: should be `true` in production.
@@ -160,7 +170,7 @@ Before startup, complete the remaining configuration.
 4. Adjust `Application:AuthenticationSessionTimeoutMinutes` and `Application:AuthenticationSlidingExpiration` if the default 60-minute session policy is not what you want.
 5. Start the app.
 
-The `/health` endpoint checks connectivity to the configured database.
+The `/health` endpoint checks connectivity, migration history and mapped tables and columns.
 
 Timezone examples for `Application:TimeZoneId`:
 
@@ -185,7 +195,7 @@ Local accounts support authenticator app codes with every database provider.
 
 - Admins can require authenticator setup per user from `/users`.
 - Users with required authenticator setup are taken through onboarding after password sign-in.
-- The onboarding page shows a QR code, manual key, and provisioning URI and can be printed for archival storage.
+- The onboarding page shows a sensitive QR code, manual key and provisioning URI. Confirm setup within ten minutes. Password changes invalidate unconfirmed setups.
 - Confirmed authenticator setup details are never shown again. If a user changes their authenticator, a new setup is generated and the old setup remains active until the new code is verified.
 - Admins can reset a user's authenticator setup from the user edit page when the current authenticator is lost. If the account still requires authenticator codes, the user must onboard again at next sign-in.
 
@@ -203,7 +213,7 @@ See [the configuration guide](CONFIGURATION.md) for the full passkey configurati
 
 - `LoginThrottle:*` shares a database-backed limit across local password, authenticator and passkey verification on all replicas. A correct password alone does not clear an account’s MFA failures.
 - `OidcAuth:LocalLoginFallback` (`LoopbackOnly` default / `Always` / `Never`) controls whether the local login form stays reachable when OIDC is enabled.
-- `ForwardedHeaders:*` enables trusted-proxy `X-Forwarded-For`/`X-Forwarded-Proto` handling so audit logs and IP checks see the real client.
+- `ForwardedHeaders:*` enables trusted-proxy `X-Forwarded-For`/`X-Forwarded-Proto` handling so IP checks see the real client. New audit events omit IP addresses.
 
 ### Auditor role
 
@@ -249,7 +259,8 @@ Examples:
 - `OidcAuth__Authority=https://login.microsoftonline.com/<tenant-id>/v2.0`
 - `OidcAuth__ClientId=<client-id>`
 - `OidcAuth__ClientSecret=<client-secret>`
-- `OidcAuth__LogTokensForTroubleshooting=false`
+- `OidcAuth__Recipients__0__Email=partner@example.com`
+- `OidcAuth__Recipients__0__ObjectId=<object-id-in-the-issuing-tenant>`
 - `OidcAuth__GroupClaimType=groups`
 - `OidcAuth__AdminRoleName=Admin`
 - `OidcAuth__UserRoleName=User`
@@ -300,10 +311,10 @@ docker compose -f ./artifacts/docker/docker-compose.generated.yml config
 ## Usage
 
 1. Open `/account/login` and sign in as admin.
-2. Create share with recipient email + username + secret text + instructions + expiry.
-3. Send recipient email, unique link, and expiration time by email.
+2. Enter the recipient email, secret and expiry. Username and instructions are optional.
+3. Copy the link-only invitation. Send the extra password separately if you enabled browser protection.
 4. Send the 10-character one-time access code separately via SMS to recipient mobile phone.
-5. Recipient opens the link and submits email + code to view credentials, secret text, and instructions.
+5. The recipient opens the link in a supported browser over HTTPS, waits for the readiness check and submits their email and code.
 6. The first successful email and code check consumes the link and removes the stored encrypted payload. With extra-password protection, keep this page open while unlocking the payload. The remaining metadata expires automatically.
 
 Secret text notes:
@@ -331,7 +342,7 @@ Access code notes:
 3. Send the reusable `15`-character access code separately (for example by SMS).
 4. The partner opens the link, proves access with email + code (or Entra ID + code), and submits their information.
 5. Reopening the link lets the partner update the submitted information until expiration.
-6. The requester can review the response, extend expiration (1–168 hours), or revoke the request; expired requests are removed automatically.
+6. Open **Needs review** and mark the current version reviewed. A new submission reopens it. You can extend a live request by 1–168 hours or revoke it. Expiry ends access immediately, even before cleanup.
 
 Information request response notes:
 
@@ -340,7 +351,7 @@ Information request response notes:
 
 ## Audit logs
 
-Audit log entries are stored in the selected backend and are visible in admin UI (`Audit Logs`).
+Administrators and auditors can search and export all matching retained events. Set `Privacy__AuditRetentionDays` before upgrading. The default is 90 days. New event history omits recipient addresses, IPs, user agents and raw authentication diagnostics. Only aggregate usage counters are recorded.
 
 - Login/logout attempts
 - Share creation and revoke

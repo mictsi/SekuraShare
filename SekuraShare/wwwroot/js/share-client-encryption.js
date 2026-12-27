@@ -5,7 +5,6 @@
     const minimumExtraPasswordLength = 12;
     const algorithmName = "AES-256-GCM";
     const kdfName = "PBKDF2-SHA256";
-    let rememberedInformationRequestExtraPassword = "";
 
     function hasWebCrypto() {
         return Boolean(
@@ -180,157 +179,88 @@
         updateCount();
     }
 
-    function isFormValid(form) {
-        if (window.jQuery && window.jQuery.fn && typeof window.jQuery.fn.valid === "function") {
-            return window.jQuery(form).valid();
-        }
-
-        return form.checkValidity();
-    }
-
-    function setupCreateForm() {
-        const form = document.querySelector("form[data-client-encryption-create]");
-        if (!form) {
+    async function setupShareAccess() {
+        const form = document.querySelector("form[data-share-access]");
+        if (!form || form.dataset.viewerReady !== "true") {
             return;
         }
 
-        const expiryHours = document.getElementById("ExpiryHours");
-        const presetInputs = Array.from(document.querySelectorAll('input[name="expiryPreset"]'));
-        const secretInput = document.getElementById("secretText");
-        const clearButton = document.getElementById("clearSecretButton");
-        const useClientEncryption = document.getElementById("UseClientEncryption");
-        const encryptedPayload = document.getElementById("ClientEncryptedPasswordPayload");
-        const panel = document.getElementById("clientEncryptionPanel");
-        const extraPassword = document.getElementById("extraPassword");
-        const confirmExtraPassword = document.getElementById("confirmExtraPassword");
-        const status = document.getElementById("clientEncryptionStatus");
-        const submitButtons = Array.from(form.querySelectorAll('button[type="submit"], input[type="submit"]'));
+        const ready = form.querySelector('[name="BrowserReady"]');
+        const status = form.querySelector("[data-browser-status]");
+        const submit = form.querySelector('button[type="submit"]');
+        if (!ready || !status || !submit) {
+            return;
+        }
 
-        function syncExpiryValue() {
-            const selected = presetInputs.find((input) => input.checked);
-            if (!selected || !expiryHours) {
+        // Exercise the same code as the viewer before spending a one-time link.
+        try {
+            if (!hasWebCrypto()) {
+                throw new Error();
+            }
+
+            const sample = bytesToBase64(window.crypto.getRandomValues(new Uint8Array(16)));
+            const encrypted = await encryptSecret(sample, sample);
+            if (await decryptSecret(encrypted, sample) !== sample) {
+                throw new Error();
+            }
+        } catch {
+            status.textContent = "This browser cannot open the share safely. Try a current browser over HTTPS. This check leaves the link available.";
+            return;
+        }
+
+        ready.value = "true";
+        ready.disabled = false;
+        status.hidden = true;
+        submit.disabled = false;
+    }
+
+    function setupUnlock(panel, payload, onUnlock) {
+        const password = panel.querySelector('input[type="password"]');
+        const button = panel.querySelector('button[type="button"]');
+        const status = panel.querySelector(".encryption-status");
+        if (!payload || !password || !button || !hasWebCrypto()) {
+            setStatus(status, "This browser cannot decrypt the content. Use a current browser over HTTPS.", "error");
+            return;
+        }
+
+        async function unlock() {
+            if (button.disabled || !panel.isConnected) {
                 return;
             }
 
-            expiryHours.value = selected.value;
-        }
-
-        function setClientEncryptionUi() {
-            const enabled = Boolean(useClientEncryption && useClientEncryption.checked);
-            if (panel) {
-                panel.classList.toggle("d-none", !enabled);
+            const suppliedPassword = password.value;
+            if (!suppliedPassword) {
+                setStatus(status, "Enter the extra password.", "error");
+                password.focus();
+                return;
             }
 
-            if (extraPassword) {
-                extraPassword.required = enabled;
-            }
-
-            if (confirmExtraPassword) {
-                confirmExtraPassword.required = enabled;
-            }
-
-            if (!enabled) {
-                if (encryptedPayload) {
-                    encryptedPayload.value = "";
-                }
-
-                if (extraPassword) {
-                    extraPassword.value = "";
-                }
-
-                if (confirmExtraPassword) {
-                    confirmExtraPassword.value = "";
+            button.disabled = true;
+            password.readOnly = true;
+            setStatus(status, "Decrypting...", "working");
+            try {
+                const plaintext = await decryptSecret(payload.value, suppliedPassword);
+                if (onUnlock(plaintext, suppliedPassword)) {
+                    password.value = "";
+                    panel.remove();
+                    return;
                 }
 
                 clearStatus(status);
+            } catch {
+                setStatus(status, "Unable to decrypt. Check the extra password.", "error");
             }
+
+            button.disabled = false;
+            password.readOnly = false;
+            password.focus();
         }
 
-        wireCounter("secretText", "secretTextCounter", "secretTextWarning");
-        wireCounter("instructionsText", "instructionsTextCounter", "instructionsTextWarning");
-        presetInputs.forEach((input) => input.addEventListener("change", syncExpiryValue));
-        syncExpiryValue();
-
-        clearButton?.addEventListener("click", function () {
-            if (!secretInput) {
-                return;
-            }
-
-            secretInput.value = "";
-            secretInput.dispatchEvent(new Event("input", { bubbles: true }));
-            secretInput.focus();
-        });
-
-        useClientEncryption?.addEventListener("change", setClientEncryptionUi);
-        setClientEncryptionUi();
-
-        form.addEventListener("submit", async function (event) {
-            if (!useClientEncryption || !useClientEncryption.checked) {
-                if (encryptedPayload) {
-                    encryptedPayload.value = "";
-                }
-
-                return;
-            }
-
-            event.preventDefault();
-
-            if (!isFormValid(form)) {
-                return;
-            }
-
-            if (!secretInput || !encryptedPayload || !extraPassword || !confirmExtraPassword) {
-                setStatus(status, "Browser encryption controls are unavailable.", "error");
-                return;
-            }
-
-            if (!hasWebCrypto()) {
-                setStatus(status, "This browser cannot encrypt the secret locally.", "error");
-                return;
-            }
-
-            if (!secretInput.value) {
-                setStatus(status, "Enter a secret before creating the share.", "error");
-                secretInput.focus();
-                return;
-            }
-
-            if (extraPassword.value.length < minimumExtraPasswordLength) {
-                setStatus(status, `Extra password must be at least ${minimumExtraPasswordLength} characters.`, "error");
-                extraPassword.focus();
-                return;
-            }
-
-            if (extraPassword.value !== confirmExtraPassword.value) {
-                setStatus(status, "Extra password confirmation does not match.", "error");
-                confirmExtraPassword.focus();
-                return;
-            }
-
-            submitButtons.forEach((button) => {
-                button.disabled = true;
-            });
-            setStatus(status, "Encrypting secret...", "working");
-            await nextFrame();
-
-            try {
-                encryptedPayload.value = await encryptSecret(secretInput.value, extraPassword.value);
-                secretInput.value = "";
-                secretInput.disabled = true;
-                extraPassword.value = "";
-                confirmExtraPassword.value = "";
-                extraPassword.disabled = true;
-                confirmExtraPassword.disabled = true;
-                HTMLFormElement.prototype.submit.call(form);
-            } catch {
-                encryptedPayload.value = "";
-                secretInput.disabled = false;
-                extraPassword.disabled = false;
-                confirmExtraPassword.disabled = false;
-                submitButtons.forEach((button) => {
-                    button.disabled = false;
-                });
-                setStatus(status, "Browser encryption failed. Try again.", "error");
+        button.addEventListener("click", unlock);
+        password.addEventListener("keydown", function (event) {
+            if (event.key === "Enter") {
+                event.preventDefault();
+                unlock();
             }
         });
     }
@@ -341,317 +271,187 @@
             return;
         }
 
-        const payloadSource = document.getElementById("credentialSecretEncryptedPayload");
-        const rawSecret = document.getElementById("credentialSecretRaw");
-        const extraPassword = document.getElementById("clientDecryptionPassword");
-        const button = document.getElementById("clientDecryptButton");
-        const status = document.getElementById("clientDecryptionStatus");
-        const secretContainer = document.getElementById("credentialSecret");
-        const secretOutput = secretContainer?.querySelector("[data-secret-output]");
-        const secretButtons = Array.from(document.querySelectorAll('[data-secret-toggle="credentialSecret"], [data-copy-target="credentialSecretRaw"]'));
-
-        async function decryptFromInput() {
-            if (!payloadSource || !rawSecret || !extraPassword || !button || !secretContainer || !secretOutput) {
-                setStatus(status, "Browser decryption controls are unavailable.", "error");
-                return;
-            }
-
-            if (!hasWebCrypto()) {
-                setStatus(status, "This browser cannot decrypt the secret locally.", "error");
-                return;
-            }
-
-            if (!extraPassword.value) {
-                setStatus(status, "Enter the extra password.", "error");
-                extraPassword.focus();
-                return;
-            }
-
-            button.disabled = true;
-            setStatus(status, "Decrypting secret...", "working");
-            await nextFrame();
-
-            try {
-                const plaintext = await decryptSecret(payloadSource.value, extraPassword.value);
-                const mask = "*".repeat(Math.max(12, Math.min(plaintext.length, 32)));
-                rawSecret.value = plaintext;
-                extraPassword.value = "";
-                secretContainer.setAttribute("data-secret-placeholder", mask);
-                secretContainer.classList.remove("is-revealed");
-                secretOutput.textContent = mask;
-                secretOutput.classList.add("is-placeholder");
-                secretButtons.forEach((secretButton) => {
-                    secretButton.disabled = false;
-                });
-                setStatus(status, "Secret decrypted in this browser.", "success");
-            } catch {
-                rawSecret.value = "";
-                secretButtons.forEach((secretButton) => {
-                    secretButton.disabled = true;
-                });
-                setStatus(status, "Unable to decrypt. Check the extra password.", "error");
-            } finally {
-                button.disabled = false;
-            }
+        const source = document.getElementById("credentialSecretEncryptedPayload");
+        const secret = document.getElementById("credentialSecretRaw");
+        const container = document.getElementById("credentialSecret");
+        const output = container?.querySelector("[data-secret-output]");
+        const show = document.querySelector('[data-secret-toggle="credentialSecret"]');
+        const copy = document.querySelector('[data-copy-target="credentialSecretRaw"]');
+        if (!secret || !container || !output || !show || !copy) {
+            return;
         }
 
-        button?.addEventListener("click", function (event) {
-            event.preventDefault();
-            decryptFromInput();
-        });
-
-        extraPassword?.addEventListener("keydown", function (event) {
-            if (event.key === "Enter") {
-                event.preventDefault();
-                decryptFromInput();
-            }
+        setupUnlock(panel, source, function (plaintext) {
+            const mask = "*".repeat(Math.max(12, Math.min(plaintext.length, 32)));
+            secret.value = plaintext;
+            container.dataset.secretPlaceholder = mask;
+            output.textContent = mask;
+            show.disabled = false;
+            copy.disabled = false;
+            show.focus();
+            return true;
         });
     }
 
+    function isFormValid(form) {
+        if (!form.reportValidity()) {
+            return false;
+        }
 
-    function setupInformationRequestResponseForm() {
-        const form = document.querySelector("form[data-client-encryption-response]");
+        return typeof window.jQuery?.fn?.valid !== "function" || window.jQuery(form).valid();
+    }
+
+    function submitPayload(form, fieldName, value) {
+        // The unnamed editor is never a successful form control, even on native submission.
+        const payload = document.createElement("input");
+        payload.type = "hidden";
+        payload.name = fieldName;
+        payload.value = value;
+        form.append(payload);
+        try {
+            HTMLFormElement.prototype.submit.call(form);
+        } finally {
+            payload.remove();
+        }
+    }
+
+    function setupEditor() {
+        const form = document.querySelector("form[data-client-encryption-create], form[data-client-encryption-response]");
         if (!form) {
             return;
         }
 
-        const responseInput = document.getElementById("PartnerResponse");
-        const useClientEncryption = document.getElementById("UseClientEncryption");
-        const encryptedPayload = document.getElementById("ClientEncryptedPartnerResponsePayload");
+        const isResponse = form.hasAttribute("data-client-encryption-response");
+        const editor = document.getElementById(isResponse ? "PartnerResponse" : "secretText");
+        const protection = document.getElementById("UseClientEncryption");
+        const submit = form.querySelector('button[type="submit"]');
         const panel = document.getElementById("clientEncryptionPanel");
-        const extraPassword = document.getElementById("extraPassword");
-        const confirmExtraPassword = document.getElementById("confirmExtraPassword");
+        const password = document.getElementById("extraPassword");
+        const confirmation = document.getElementById("confirmExtraPassword");
         const status = document.getElementById("clientEncryptionStatus");
-        const submitButtons = Array.from(form.querySelectorAll('button[type="submit"], input[type="submit"]'));
-
-        function isClientEncryptionEnabled() {
-            if (!useClientEncryption) {
-                return false;
-            }
-
-            if (useClientEncryption.type === "checkbox") {
-                return useClientEncryption.checked;
-            }
-
-            return useClientEncryption.value === "true";
+        const unlockPanel = document.querySelector("[data-client-response-decryption]");
+        const clearButton = document.getElementById("clearSecretButton");
+        if (!editor || !protection || !submit || !status) {
+            return;
         }
 
+        let unlockedPassword = "";
+        let submitting = false;
 
-        function hasRememberedPassword() {
-            return Boolean(rememberedInformationRequestExtraPassword);
+        function isProtected() {
+            return protection.type === "checkbox" ? protection.checked : protection.value === "true";
         }
 
-        function setClientEncryptionUi() {
-            const enabled = isClientEncryptionEnabled();
-            const useRememberedPassword = enabled && hasRememberedPassword();
-            if (panel) {
-                panel.classList.toggle("d-none", !enabled);
+        function updateControls() {
+            const enabled = isProtected();
+            panel?.classList.toggle("d-none", !enabled);
+            for (const input of [password, confirmation]) {
+                if (input) {
+                    input.required = enabled;
+                    input.disabled = !enabled;
+                    if (!enabled) {
+                        input.value = "";
+                    }
+                }
             }
 
-            if (extraPassword) {
-                extraPassword.required = enabled && !useRememberedPassword;
-                extraPassword.disabled = useRememberedPassword;
+            if (clearButton) {
+                clearButton.disabled = editor.disabled || submitting;
             }
 
-            if (confirmExtraPassword) {
-                confirmExtraPassword.required = enabled && !useRememberedPassword;
-                confirmExtraPassword.disabled = useRememberedPassword;
-            }
-
-            if (!enabled) {
-                rememberedInformationRequestExtraPassword = "";
-                if (encryptedPayload) {
-                    encryptedPayload.value = "";
-                }
-
-                if (extraPassword) {
-                    extraPassword.value = "";
-                    extraPassword.disabled = false;
-                }
-
-                if (confirmExtraPassword) {
-                    confirmExtraPassword.value = "";
-                    confirmExtraPassword.disabled = false;
-                }
-
+            const unsupported = enabled && !hasWebCrypto();
+            submit.disabled = submitting || editor.disabled || unsupported;
+            if (unsupported) {
+                setStatus(status, "Browser encryption is unavailable. Use a current browser over HTTPS.", "error");
+            } else if (!submitting) {
                 clearStatus(status);
             }
         }
 
-        wireCounter("PartnerResponse", "partnerResponseCounter", "partnerResponseWarning");
-        useClientEncryption?.addEventListener("change", setClientEncryptionUi);
-        setClientEncryptionUi();
+        if (unlockPanel) {
+            setupUnlock(unlockPanel, document.getElementById("existingResponseEncryptedPayload"), function (plaintext, suppliedPassword) {
+                if (editor.value && !window.confirm("Replace your unsaved changes with the decrypted content?")) {
+                    return false;
+                }
+
+                unlockedPassword = suppliedPassword;
+                editor.value = plaintext;
+                editor.disabled = false;
+                editor.dispatchEvent(new Event("input", { bubbles: true }));
+                updateControls();
+                editor.focus();
+                return true;
+            });
+        }
+
+        clearButton?.addEventListener("click", function () {
+            editor.value = "";
+            editor.dispatchEvent(new Event("input", { bubbles: true }));
+            editor.focus();
+        });
 
         form.addEventListener("submit", async function (event) {
-            if (!isClientEncryptionEnabled()) {
-                if (encryptedPayload) {
-                    encryptedPayload.value = "";
-                }
-
-                return;
-            }
-
             event.preventDefault();
-
-            if (!isFormValid(form)) {
+            if (submitting || submit.disabled || editor.disabled || !isFormValid(form)) {
                 return;
             }
 
-            if (!responseInput || !encryptedPayload) {
-                setStatus(status, "Browser encryption controls are unavailable.", "error");
+            const draft = editor.value;
+            const protectedMode = isProtected();
+            const extraPassword = unlockedPassword || password?.value;
+            if (!draft.trim() || draft.length > maxChars) {
+                setStatus(status, "Enter between 1 and 10000 characters.", "error");
+                editor.focus();
                 return;
             }
 
-            if (!hasWebCrypto()) {
-                setStatus(status, "This browser cannot encrypt the response locally.", "error");
-                return;
-            }
-
-            if (!responseInput.value) {
-                setStatus(status, "Enter information before saving the response.", "error");
-                responseInput.focus();
-                return;
-            }
-
-            const passwordForEncryption = rememberedInformationRequestExtraPassword || extraPassword?.value || "";
-            if (!passwordForEncryption) {
-                setStatus(status, extraPassword ? "Enter the extra password." : "Decrypt the submitted request before updating.", "error");
-                extraPassword?.focus();
-                return;
-            }
-
-            if (!rememberedInformationRequestExtraPassword) {
-                if (!extraPassword || !confirmExtraPassword) {
-                    setStatus(status, "Decrypt the submitted request before updating.", "error");
-                    return;
-                }
-
-                if (extraPassword.value.length < minimumExtraPasswordLength) {
+            if (protectedMode && !unlockedPassword) {
+                if (!extraPassword || extraPassword.length < minimumExtraPasswordLength) {
                     setStatus(status, `Extra password must be at least ${minimumExtraPasswordLength} characters.`, "error");
-                    extraPassword.focus();
+                    password?.focus();
                     return;
                 }
 
-                if (extraPassword.value !== confirmExtraPassword.value) {
+                if (extraPassword !== confirmation?.value) {
                     setStatus(status, "Extra password confirmation does not match.", "error");
-                    confirmExtraPassword.focus();
+                    confirmation?.focus();
                     return;
                 }
             }
 
-            submitButtons.forEach((button) => {
-                button.disabled = true;
-            });
-            setStatus(status, "Encrypting response...", "working");
-            await nextFrame();
-
+            submitting = true;
+            updateControls();
             try {
-                encryptedPayload.value = await encryptSecret(responseInput.value, passwordForEncryption);
-                responseInput.value = "";
-                responseInput.disabled = true;
-                if (extraPassword) {
-                    extraPassword.value = "";
-                    extraPassword.disabled = true;
-                }
-
-                if (confirmExtraPassword) {
-                    confirmExtraPassword.value = "";
-                    confirmExtraPassword.disabled = true;
-                }
-
-                HTMLFormElement.prototype.submit.call(form);
-            } catch {
-                encryptedPayload.value = "";
-                responseInput.disabled = false;
-                if (extraPassword) {
-                    extraPassword.disabled = false;
-                }
-
-                if (confirmExtraPassword) {
-                    confirmExtraPassword.disabled = false;
-                }
-
-                setClientEncryptionUi();
-                submitButtons.forEach((button) => {
-                    button.disabled = false;
-                });
-                setStatus(status, "Browser encryption failed. Try again.", "error");
-            }
-        });
-    }
-    function setupInformationRequestResponseDecryption() {
-        const panel = document.querySelector("[data-client-response-decryption]");
-        if (!panel) {
-            return;
-        }
-
-        const payloadSource = document.getElementById("existingResponseEncryptedPayload");
-        const responseInput = document.getElementById("PartnerResponse");
-        const extraPassword = document.getElementById("responseDecryptionPassword");
-        const button = document.getElementById("responseDecryptButton");
-        const status = document.getElementById("responseDecryptionStatus");
-        const useClientEncryption = document.getElementById("UseClientEncryption");
-
-        async function decryptForEditing() {
-            if (!payloadSource || !responseInput || !extraPassword || !button) {
-                setStatus(status, "Browser decryption controls are unavailable.", "error");
-                return;
-            }
-
-            if (!hasWebCrypto()) {
-                setStatus(status, "This browser cannot decrypt the response locally.", "error");
-                return;
-            }
-
-            if (!extraPassword.value) {
-                setStatus(status, "Enter the extra password.", "error");
-                extraPassword.focus();
-                return;
-            }
-
-            button.disabled = true;
-            setStatus(status, "Decrypting request...", "working");
-            await nextFrame();
-
-            try {
-                const passwordForEditing = extraPassword.value;
-                const plaintext = await decryptSecret(payloadSource.value, passwordForEditing);
-                rememberedInformationRequestExtraPassword = passwordForEditing;
-                responseInput.value = plaintext;
-                responseInput.dispatchEvent(new Event("input", { bubbles: true }));
-                extraPassword.value = "";
-                if (useClientEncryption) {
-                    if (useClientEncryption.type === "checkbox") {
-                        useClientEncryption.checked = true;
-                    } else {
-                        useClientEncryption.value = "true";
+                if (protectedMode) {
+                    setStatus(status, "Encrypting...", "working");
+                    await nextFrame();
+                    const encrypted = await encryptSecret(draft, extraPassword);
+                    if (!isProtected() || editor.value !== draft ||
+                        (!unlockedPassword && (password.value !== extraPassword || confirmation.value !== extraPassword)) ||
+                        !isFormValid(form)) {
+                        throw new Error();
                     }
-                    useClientEncryption.dispatchEvent(new Event("change", { bubbles: true }));
+
+                    submitPayload(form, isResponse ? "ClientEncryptedPartnerResponsePayload" : "ClientEncryptedPasswordPayload", encrypted);
+                } else {
+                    submitPayload(form, isResponse ? "PartnerResponse" : "Password", draft);
                 }
-
-                setStatus(status, "Request decrypted for editing. The same extra password will be reused when you update.", "success");
             } catch {
-                rememberedInformationRequestExtraPassword = "";
-                setStatus(status, "Unable to decrypt. Check the extra password.", "error");
-            } finally {
-                button.disabled = false;
-            }
-        }
-
-        button?.addEventListener("click", function (event) {
-            event.preventDefault();
-            decryptForEditing();
-        });
-
-        extraPassword?.addEventListener("keydown", function (event) {
-            if (event.key === "Enter") {
-                event.preventDefault();
-                decryptForEditing();
+                submitting = false;
+                updateControls();
+                setStatus(status, "Nothing was submitted. Check the form and try again.", "error");
             }
         });
+
+        protection.addEventListener("change", updateControls);
+        form.querySelector("[data-browser-status]").hidden = true;
+        updateControls();
     }
-    setupCreateForm();
+
+    wireCounter("secretText", "secretTextCounter", "secretTextWarning");
+    wireCounter("instructionsText", "instructionsTextCounter", "instructionsTextWarning");
+    wireCounter("PartnerResponse", "partnerResponseCounter", "partnerResponseWarning");
+    setupShareAccess();
+    setupEditor();
     setupCredentialDecryption();
-    setupInformationRequestResponseForm();
-    setupInformationRequestResponseDecryption();
 })();

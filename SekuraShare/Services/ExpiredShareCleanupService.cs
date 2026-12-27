@@ -13,6 +13,7 @@ public class ExpiredShareCleanupService : BackgroundService
     private readonly IUsageMetricsService _usageMetricsService;
     private readonly ILogger<ExpiredShareCleanupService> _logger;
     private readonly ShareOptions _shareOptions;
+    private readonly HistoryCleanup _history;
 
     public ExpiredShareCleanupService(
         ILoginThrottleService loginThrottle,
@@ -21,6 +22,7 @@ public class ExpiredShareCleanupService : BackgroundService
         IAuditLogger auditLogger,
         IApplicationTime applicationTime,
         IUsageMetricsService usageMetricsService,
+        HistoryCleanup history,
         IOptions<ShareOptions> options,
         ILogger<ExpiredShareCleanupService> logger)
     {
@@ -31,6 +33,7 @@ public class ExpiredShareCleanupService : BackgroundService
         _applicationTime = applicationTime;
         _usageMetricsService = usageMetricsService;
         _logger = logger;
+        _history = history;
         _shareOptions = options.Value;
     }
 
@@ -40,31 +43,31 @@ public class ExpiredShareCleanupService : BackgroundService
 
         while (!stoppingToken.IsCancellationRequested)
         {
-            try
-            {
-                var nowUtc = _applicationTime.UtcNow;
-                await DeleteExpiredSharesAsync(nowUtc, stoppingToken);
-                await DeleteExpiredInformationRequestsAsync(nowUtc, stoppingToken);
-                await _loginThrottle.PruneAsync(stoppingToken);
-            }
-            catch (TaskCanceledException) when (stoppingToken.IsCancellationRequested)
-            {
-                break;
-            }
-            catch (Exception ex)
-            {
-                _logger.LogError(ex, "Error while cleaning expired shares and information requests.");
-            }
+            var nowUtc = _applicationTime.UtcNow;
+            await RunCleanupAsync("shares", () => DeleteExpiredSharesAsync(nowUtc, stoppingToken));
+            await RunCleanupAsync("requests", () => DeleteExpiredInformationRequestsAsync(nowUtc, stoppingToken));
+            await RunCleanupAsync("login attempts", () => _loginThrottle.PruneAsync(stoppingToken));
+            await RunCleanupAsync("history", () => _history.PruneAsync(nowUtc, stoppingToken));
 
             await Task.Delay(TimeSpan.FromSeconds(interval), stoppingToken);
         }
     }
 
+    private async Task RunCleanupAsync(string name, Func<Task> cleanup)
+    {
+        try
+        {
+            await cleanup();
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            _logger.LogError("Cleanup of {Category} failed ({ErrorType}).", name, exception.GetType().Name);
+        }
+    }
+
     private async Task DeleteExpiredSharesAsync(DateTime nowUtc, CancellationToken stoppingToken)
     {
-        var expiredShares = await _shareStore.GetAllSharesAsync(stoppingToken);
-        var expiredUnusedCount = expiredShares.Count(x => x.ExpiresAtUtc <= nowUtc && !x.LastAccessedAtUtc.HasValue);
-        var deletedCount = await _shareStore.DeleteExpiredSharesAsync(nowUtc, stoppingToken);
+        var (deletedCount, expiredUnusedCount) = await _shareStore.DeleteExpiredBatchAsync(nowUtc, stoppingToken);
 
         if (deletedCount <= 0)
         {

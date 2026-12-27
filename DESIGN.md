@@ -70,7 +70,7 @@ All three providers use EF Core and share the same logical schema:
 - `UsageMetricEvents`
 - `InformationRequests`
 
-Each database provider has its own migration set under `SekuraShare/Data/Migrations/`. Startup either applies migrations or performs a connectivity check depending on the provider-specific `ApplyMigrationsOnStartup` setting. SQLite migration startup is treated carefully because EF Core uses a `__EFMigrationsLock` table for concurrency protection; interrupted SQLite migrations can leave a lock that must be cleared before another migration attempt.
+Each database provider has its own migration set under `SekuraShare/Data/Migrations/`. Startup optionally applies migrations and always checks connectivity, migration history and mapped columns. SQLite migration startup is treated carefully because EF Core uses a `__EFMigrationsLock` table for concurrency protection; interrupted SQLite migrations can leave a lock that must be cleared before another migration attempt.
 
 Database-backed operations flow through `IDatabaseOperationRunner`, which centralizes retry behavior and maps provider failures into `DatabaseOperationException` for user-facing error handling and diagnostics.
 
@@ -79,15 +79,15 @@ Database-backed operations flow through `IDatabaseOperationRunner`, which centra
 `SecureShare` is the central business entity for one-time secret delivery. It contains:
 
 - recipient email
-- shared username or account name
+- optional username or account name
 - encrypted secret payload
 - server-managed or client-encrypted secret mode
 - optional instructions
 - hashed access code
 - random access token for the share URL
 - creation and expiration timestamps
-- creator identifier
-- optional OIDC requirement
+- creator display label and immutable owner key
+- optional Entra recipient binding
 - failed-attempt pause state
 
 `InformationRequest` is the central business entity for collecting temporary user-provided information. It contains:
@@ -99,13 +99,13 @@ Database-backed operations flow through `IDatabaseOperationRunner`, which centra
 - hashed access code
 - random access token for the request URL
 - creation, expiration, and last-submitted timestamps
-- creator identifier
-- optional OIDC requirement
+- creator display label and immutable owner key
+- optional Entra recipient binding
 - failed-attempt pause state
 
 Access tokens are random hex strings and are unique in database-backed storage. Access codes are generated separately and stored only as hashes.
 
-Audit logs capture operation, actor, success flag, optional target, IP address, user agent, correlation ID, and bounded details. Audit logging is best-effort: persistence failures are logged through ASP.NET logging but do not block the main request.
+New audit logs capture operation, actor, success flag, optional target, correlation ID and approved reason codes. External recipients use a generic actor label. Usage metrics update aggregate counters only. Audit and notification failures are best effort except for legacy identity assignments, which must commit with their audit event.
 
 All persisted `DateTime` values in EF Core are normalized to UTC through model converters.
 
@@ -114,10 +114,10 @@ All persisted `DateTime` values in EF Core are normalized to UTC through model c
 ### Create Share
 
 1. A local or OIDC-authenticated user opens `Secure shares`.
-2. The sender creates a share with recipient email, shared username, secret, instructions, expiry, and optional OIDC/client-encryption controls.
+2. The sender creates a share with recipient email, optional username, secret, instructions, expiry, and optional OIDC/client-encryption controls.
 3. The app generates a share token and access code.
 4. For server-managed shares, `PasswordCryptoService` encrypts the secret before persistence.
-5. For client-encrypted shares, the browser writes an encrypted payload and clears the plaintext before form submission.
+5. For client-encrypted shares, the browser submits only the encrypted payload. Raw editors have no form name.
 6. `IShareStore` persists the share.
 7. Audit and metric events are recorded.
 8. The created page shows the share link and access code so they can be delivered over separate channels.
@@ -126,13 +126,13 @@ All persisted `DateTime` values in EF Core are normalized to UTC through model c
 
 1. The recipient opens `/s/{token}`.
 2. The app validates the token format and loads the share.
-3. If the share requires OIDC, the recipient is challenged through OIDC and their authenticated email must match the share recipient.
+3. If the share requires OIDC, the app checks the validated issuer, approved object ID, invitation binding and current address mapping.
 4. Otherwise, the recipient submits their email and access code.
-5. The app checks expiry, per-share pause state, recipient email, access code format, and access code hash.
+5. Before release the app requires a browser readiness check and verifies expiry, per-share pause state, recipient identity, access code format and access code hash.
 6. Failed attempts increment the share's failure counter and can pause further attempts for that specific share.
-7. The server decrypts the storage layer, then conditionally marks an unused, unexpired and unpaused share as accessed and clears its ciphertext and code hash in one database update.
-8. Only the winning request records successful access, attempts notifications and returns the payload. The browser may still need the extra password. Loss of the response requires a new share.
-9. Remaining share metadata can be deleted after retrieval. Information requests use a separate response version for concurrent edits and support repeated submissions until expiry.
+7. The server decrypts the storage layer, then conditionally marks an unused, unexpired and unpaused share as accessed and clears ciphertext, code hash, recipient identity, username and instructions in one database update. A unique consumption ID identifies the winner after a lost commit acknowledgment.
+8. Only the winning request records successful access, queues optional notifications and returns the payload. The browser may still need the extra password. Loss of the response requires a new share.
+9. The retrieving browser receives a ten-minute, HTTP-only, protected receipt matching that share and consumption ID. Deletion requires the receipt and an antiforgery token. Information requests use a separate response version for concurrent edits and support repeated submissions until expiry.
 
 ### Create Information Request
 
@@ -146,12 +146,12 @@ All persisted `DateTime` values in EF Core are normalized to UTC through model c
 ### Submit Or Update Information Request
 
 1. The user opens `/r/{token}`.
-2. The access page indicates whether the request is new or already has submitted information.
+2. The access page withholds submission history until successful verification.
 3. The user proves access with their email plus access code, or with OIDC plus the access code when OIDC is required.
 4. The response page shows instructions, expiration, and any existing response that can be updated until expiration.
 5. Server-managed responses are decrypted server-side into the edit field after successful access.
 6. Client-encrypted responses require the extra password to decrypt in the browser. After successful browser decryption, the same extra password is held only in page memory and reused when saving the update during that page session.
-7. Saving the response updates the existing request, clears failed-attempt state, records audit and metric events, and keeps the response encrypted according to the selected mode.
+7. Saving the response updates the existing request, clears failed-attempt state, records audit and metric events, and keeps the response encrypted according to the selected mode. Existing browser protection cannot be downgraded. Review targets the submitted version and a new edit reopens the item. Response access and extension stop at expiry.
 
 ### Cleanup
 
@@ -165,7 +165,7 @@ Each local cookie carries a security stamp checked against the enabled database 
 
 The supported identity paths are:
 
-- Configured local admin from `AdminAuth:Username` and `AdminAuth:PasswordHash`.
+- Initial admin seeded into an empty local directory from `AdminAuth:Username` and `AdminAuth:PasswordHash`.
 - Database-backed local users managed by administrators.
 - Optional OIDC users when `OidcAuth:Enabled=true`.
 

@@ -8,7 +8,7 @@
     var userRoleName = string.IsNullOrWhiteSpace(OidcAuthOptions.Value.UserRoleName) ? "User" : OidcAuthOptions.Value.UserRoleName.Trim();
     var controllerName = (ViewContext.RouteData.Values["controller"]?.ToString() ?? "home").ToLowerInvariant();
     var actionName = (ViewContext.RouteData.Values["action"]?.ToString() ?? "index").ToLowerInvariant();
-    var isAuthenticated = User.Identity?.IsAuthenticated == true;
+    var isAuthenticated = User.Identity?.IsAuthenticated == true && !User.HasClaim("auth_source", "local-totp-pending");
     var isSharePage = controllerName == "share" || controllerName == "informationrequest";
     var isLoginPage = controllerName == "account" && actionName == "login";
     var isAdminShell = isAuthenticated && !isSharePage;
@@ -131,6 +131,7 @@
     <footer class="app-footer">
         <div class="app-footer__inner @widthClass">
             <span>&copy; @ApplicationTime.Now.Year SekuraShare</span>
+            <a class="app-footer__link" asp-controller="Home" asp-action="Privacy" target="_blank" rel="noopener noreferrer">Privacy<span class="visually-hidden"> (opens in a new tab)</span></a>
             @if (!isAuthenticated && isSharePage)
             {
                 <a class="app-footer__link" asp-controller="Account" asp-action="Login">Sign in</a>

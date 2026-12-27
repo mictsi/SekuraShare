@@ -62,15 +62,7 @@
     </aside>
 </div>
 
-<section class="surface-card surface-card--info">
-    <h2 class="surface-card__title">Recommended delivery</h2>
-    <p class="surface-card__subtitle">Send the share link and access code through separate channels. For example, send the link by email and the access code by SMS.</p>
-    <ol class="mb-0 mt-3">
-        <li>Send the share link by email.</li>
-        <li>Send the access code by SMS or another separate channel.</li>
-        <li>Do not send both in the same message.</li>
-    </ol>
-</section>
+<partial name="_Invitation" model="(Model.ShareLink, Model.ExpiresAtUtc, Model.RequireOidcLogin, false, Model.IsClientEncrypted)" />
 
 <div class="action-row">
     <a class="btn btn-primary" asp-action="Index">Back to dashboard</a>

@@ -25,23 +25,23 @@ public sealed class DatabaseConnectivityHealthCheck : IHealthCheck
 
         try
         {
-            var canConnect = await databaseOperationRunner.ExecuteAsync(
-                "health check connectivity probe",
+            var ready = await databaseOperationRunner.ExecuteAsync(
+                "health check schema probe",
                 DatabaseOperationPurpose.HealthCheck,
                 async innerCancellationToken =>
                 {
                     await using var dbContext = await dbContextFactory.CreateDbContextAsync(innerCancellationToken);
-                    return await dbContext.Database.CanConnectAsync(innerCancellationToken);
+                    return await dbContext.IsSchemaReadyAsync(innerCancellationToken);
                 },
                 cancellationToken);
 
-            return canConnect
-                ? HealthCheckResult.Healthy($"Database backend '{backend}' is reachable.")
-                : HealthCheckResult.Unhealthy("The application could not connect to the configured database.");
+            return ready
+                ? HealthCheckResult.Healthy($"Database backend '{backend}' is ready.")
+                : HealthCheckResult.Unhealthy("The database is unavailable or its schema does not match this release.");
         }
         catch (DatabaseOperationException exception)
         {
-            return HealthCheckResult.Unhealthy(exception.UserMessage, exception);
+            return HealthCheckResult.Unhealthy(exception.UserMessage);
         }
     }
 }

@@ -75,20 +75,19 @@ public sealed class DatabaseExceptionMapper : IDatabaseExceptionMapper
                 databaseOperationException.IsTransient);
         }
 
-        if (FindInner<TimeoutException>(exception) is TimeoutException timeoutException)
+        if (FindInner<TimeoutException>(exception) is not null)
         {
             return new DatabaseFailureDescriptor(
                 GetUserMessage(DatabaseFailureKind.Timeout, purpose),
-                $"Database operation '{operationName}' timed out: {timeoutException.Message}",
+                $"Database operation '{operationName}' timed out.",
                 true);
         }
 
-        if (FindInner<SqliteException>(exception) is SqliteException sqliteException
-            && sqliteException.SqliteErrorCode is 5 or 6)
+        if (FindInner<SqliteException>(exception) is SqliteException { SqliteErrorCode: 5 or 6 })
         {
             return new DatabaseFailureDescriptor(
                 GetUserMessage(DatabaseFailureKind.Busy, purpose),
-                $"Database operation '{operationName}' failed because SQLite is busy: {sqliteException.Message}",
+                $"Database operation '{operationName}' failed because SQLite is busy.",
                 true);
         }
 
@@ -99,7 +98,7 @@ public sealed class DatabaseExceptionMapper : IDatabaseExceptionMapper
 
             return new DatabaseFailureDescriptor(
                 GetUserMessage(kind, purpose),
-                $"Database operation '{operationName}' failed: {dbException.Message}",
+                $"Database operation '{operationName}' failed.",
                 transient);
         }
 
@@ -107,13 +106,13 @@ public sealed class DatabaseExceptionMapper : IDatabaseExceptionMapper
         {
             return new DatabaseFailureDescriptor(
                 GetUserMessage(DatabaseFailureKind.Persistence, purpose),
-                $"Database update '{operationName}' failed: {exception.GetBaseException().Message}",
+                $"Database update '{operationName}' failed.",
                 false);
         }
 
         return new DatabaseFailureDescriptor(
             GetUserMessage(DatabaseFailureKind.Persistence, purpose),
-            $"Database operation '{operationName}' failed: {exception.GetBaseException().Message}",
+            $"Database operation '{operationName}' failed.",
             false);
     }
 
@@ -208,7 +207,8 @@ public sealed class DatabaseOperationRunner : IDatabaseOperationRunner
             catch (Exception exception) when (_databaseExceptionMapper.IsDatabaseException(exception))
             {
                 var failure = _databaseExceptionMapper.Describe(exception, purpose, operationName);
-                var shouldRetry = failure.IsTransient && attempt < maxAttempts;
+                // A lost acknowledgment can follow a successful commit. Never replay arbitrary writes.
+                var shouldRetry = purpose != DatabaseOperationPurpose.Write && failure.IsTransient && attempt < maxAttempts;
 
                 if (!shouldRetry)
                 {
@@ -216,7 +216,6 @@ public sealed class DatabaseOperationRunner : IDatabaseOperationRunner
                 }
 
                 _logger.LogWarning(
-                    exception,
                     "Database operation {OperationName} failed on attempt {Attempt} of {MaxAttempts}. Retrying in {DelayMilliseconds} ms.",
                     operationName,
                     attempt,

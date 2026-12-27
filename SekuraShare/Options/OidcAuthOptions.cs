@@ -17,7 +17,8 @@ public class OidcAuthOptions
     public string UserRoleName { get; set; } = "User";
     public string[] AdminGroups { get; set; } = [];
     public string[] UserGroups { get; set; } = [];
-    public bool LogTokensForTroubleshooting { get; set; } = false;
+    /// <summary>Approved recipient addresses and their immutable object IDs in the configured tenant.</summary>
+    public OidcRecipient[] Recipients { get; set; } = [];
 
     /// <summary>
     /// Controls whether the username/password login form stays reachable while OIDC is enabled.
@@ -25,6 +26,16 @@ public class OidcAuthOptions
     /// "Always" allows it for everyone, and "Never" forces every sign-in through OIDC.
     /// </summary>
     public string LocalLoginFallback { get; set; } = LocalLoginFallbackModes.LoopbackOnly;
+}
+
+/// <summary>One administrator-approved address and Entra account.</summary>
+public sealed class OidcRecipient
+{
+    /// <summary>Address the sender uses for this recipient.</summary>
+    public string Email { get; set; } = string.Empty;
+
+    /// <summary>Object ID in the tenant that issues the ID token.</summary>
+    public Guid ObjectId { get; set; }
 }
 
 public static class LocalLoginFallbackModes

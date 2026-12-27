@@ -1,0 +1,24 @@
+@model (string Link, DateTime DeadlineUtc, bool RequireOidcLogin, bool IsRequest, bool IsProtected)
+@{
+    var deadline = ApplicationTime.ConvertUtcToApplicationTime(Model.DeadlineUtc);
+    var access = Model.RequireOidcLogin
+        ? "Sign in with the invited Microsoft Entra ID account and enter the access code."
+        : "Enter your email and the access code.";
+    var purpose = Model.IsRequest
+        ? "You can submit and edit your response"
+        : "You can open this share once";
+    var reminder = Model.IsProtected ? " Have the extra password ready before opening the share." : "";
+    var invitation = $"{purpose} until {deadline:MMM d, yyyy HH:mm zzz} ({ApplicationTime.TimeZoneId}). {access} I'll send the code separately.{reminder}\n\n{Model.Link}";
+}
+<section class="surface-card surface-card--info copy-field">
+    <h2 class="surface-card__title"><label for="linkInvitation">Link-only invitation</label></h2>
+    <p class="surface-card__subtitle">Send this invitation first. Use a separate channel for the access code.</p>
+    @if (Model.IsProtected)
+    {
+        <p class="security-note">Give the recipient the extra password separately before they open the link.</p>
+    }
+    <textarea id="linkInvitation" class="form-control" rows="5" readonly>@invitation</textarea>
+    <div class="action-row">
+        <button type="button" class="btn btn-outline-secondary" data-copy-target="linkInvitation" data-copy-success="Invitation copied">Copy invitation</button>
+    </div>
+</section>

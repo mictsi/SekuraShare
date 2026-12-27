@@ -1,9 +1,10 @@
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.DataProtection;
+using System.Security.Cryptography;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.OpenIdConnect;
 using Microsoft.Extensions.Options;
 using SekuraShare.Models;
-using System.Security.Claims;
 using SekuraShare.Options;
 using SekuraShare.Services;
 using SekuraShare.ViewModels;
@@ -18,7 +19,8 @@ public class ShareController : Controller
     private readonly IAuditLogger _auditLogger;
     private readonly IApplicationTime _applicationTime;
     private readonly IUsageMetricsService _usageMetricsService;
-    private readonly INotificationEmailService _notificationEmailService;
+    private readonly NotificationQueue _notifications;
+    private readonly ITimeLimitedDataProtector _receiptProtector;
     private readonly ISystemConfigurationService _systemConfigurationService;
     private readonly OidcAuthOptions _oidcAuthOptions;
 
@@ -29,7 +31,8 @@ public class ShareController : Controller
         IAuditLogger auditLogger,
         IApplicationTime applicationTime,
         IUsageMetricsService usageMetricsService,
-        INotificationEmailService notificationEmailService,
+        NotificationQueue notifications,
+        IDataProtectionProvider protectionProvider,
         ISystemConfigurationService systemConfigurationService,
         IOptions<OidcAuthOptions> oidcAuthOptions)
     {
@@ -39,7 +42,8 @@ public class ShareController : Controller
         _auditLogger = auditLogger;
         _applicationTime = applicationTime;
         _usageMetricsService = usageMetricsService;
-        _notificationEmailService = notificationEmailService;
+        _notifications = notifications;
+        _receiptProtector = protectionProvider.CreateProtector("SekuraShare.ConsumedReceipt.v1").ToTimeLimitedDataProtector();
         _systemConfigurationService = systemConfigurationService;
         _oidcAuthOptions = oidcAuthOptions.Value;
     }
@@ -67,14 +71,14 @@ public class ShareController : Controller
 
         var model = new ShareAccessViewModel { Token = token, RequireOidcLogin = share?.RequireOidcLogin ?? false };
 
-        if (share?.RequireOidcLogin == true)
+        if (share is { RequireOidcLogin: true, LastAccessedAtUtc: null })
         {
             if (!_oidcAuthOptions.Enabled)
             {
                 return Forbid();
             }
 
-            if (User.Identity?.IsAuthenticated != true)
+            if (User.Identity?.IsAuthenticated != true || User.HasClaim("auth_source", "local"))
             {
                 return Challenge(new AuthenticationProperties
                 {
@@ -82,14 +86,14 @@ public class ShareController : Controller
                 }, OpenIdConnectDefaults.AuthenticationScheme);
             }
 
-            var oidcEmail = GetAuthenticatedEmail();
+            var oidcEmail = SignInIdentity.GetRecipientEmail(User, _oidcAuthOptions, share.RecipientKey);
             if (string.IsNullOrWhiteSpace(oidcEmail))
             {
-                await _auditLogger.LogAsync("oidc-user", "unknown", "share.access", false, details: "Microsoft Entra ID-authenticated user has no usable email claim.");
+                await _auditLogger.LogAsync("oidc-user", "unknown", "share.access", false, details: "Unapproved Entra recipient.");
                 return Forbid();
             }
 
-            if (share is not null && !string.Equals(share.RecipientEmail, oidcEmail, StringComparison.OrdinalIgnoreCase))
+            if (!string.Equals(share.RecipientEmail, oidcEmail, StringComparison.OrdinalIgnoreCase))
             {
                 await _auditLogger.LogAsync("oidc-user", oidcEmail, "share.access", false, "SecureShare", share.Id.ToString(), "OIDC recipient mismatch.");
                 return Forbid();
@@ -129,14 +133,14 @@ public class ShareController : Controller
 
         var email = (model.Email ?? string.Empty).Trim().ToLowerInvariant();
 
-        if (share?.RequireOidcLogin == true)
+        if (share is { RequireOidcLogin: true, LastAccessedAtUtc: null })
         {
             if (!_oidcAuthOptions.Enabled)
             {
                 return Forbid();
             }
 
-            if (User.Identity?.IsAuthenticated != true)
+            if (User.Identity?.IsAuthenticated != true || User.HasClaim("auth_source", "local"))
             {
                 return Challenge(new AuthenticationProperties
                 {
@@ -144,18 +148,17 @@ public class ShareController : Controller
                 }, OpenIdConnectDefaults.AuthenticationScheme);
             }
 
-            var oidcEmail = GetAuthenticatedEmail();
+            var oidcEmail = SignInIdentity.GetRecipientEmail(User, _oidcAuthOptions, share.RecipientKey);
             if (string.IsNullOrWhiteSpace(oidcEmail))
             {
-                await _auditLogger.LogAsync("oidc-user", "unknown", "share.access", false, details: "Microsoft Entra ID-authenticated user has no usable email claim.");
-                ModelState.AddModelError(string.Empty, "Unable to resolve your Microsoft Entra ID email from token claims.");
-                return View(model);
+                await _auditLogger.LogAsync("oidc-user", "unknown", "share.access", false, details: "Unapproved Entra recipient.");
+                return Forbid();
             }
 
             model.Email = oidcEmail;
             email = oidcEmail;
 
-            if (share is not null && !string.Equals(share.RecipientEmail, email, StringComparison.OrdinalIgnoreCase))
+            if (!string.Equals(share.RecipientEmail, email, StringComparison.OrdinalIgnoreCase))
             {
                 await _auditLogger.LogAsync("oidc-user", email, "share.access", false, "SecureShare", share.Id.ToString(), "OIDC recipient mismatch.");
                 return Forbid();
@@ -218,6 +221,12 @@ public class ShareController : Controller
             return await RecordFailedShareAccessAsync(share, model, email, "Access code mismatch.");
         }
 
+        if (!model.BrowserReady)
+        {
+            ModelState.AddModelError(string.Empty, "Browser checks could not complete. Enable JavaScript or open the link in another supported browser.");
+            return View(model);
+        }
+
         var secretEncryptionMode = SecretEncryptionModes.Normalize(share.SecretEncryptionMode);
         var secretPayload = _passwordCryptoService.Decrypt(share.EncryptedPassword,
             SecretEncryptionModes.IsClientEncrypted(secretEncryptionMode) ? SecretPurpose.ClientShare : SecretPurpose.Share);
@@ -234,21 +243,16 @@ public class ShareController : Controller
         catch (DatabaseOperationException exception)
         {
             await _auditLogger.LogAsync("external-user", email, "share.access", false, "SecureShare", share.Id.ToString(), exception.DiagnosticMessage);
-            ModelState.AddModelError(string.Empty, exception.UserMessage);
+            ModelState.AddModelError(string.Empty, "Release could not be confirmed. If the link is unavailable, ask the sender for a new share.");
             return View(model);
         }
 
-        await _auditLogger.LogAsync("external-user", email, "share.access", true, "SecureShare", share.Id.ToString());
-        await _usageMetricsService.RecordAsync(DbUsageMetricsService.ShareAccessedKey, "external-user", email, relatedId: share.Id.ToString(), details: "Share accessed.");
+        var receipt = _receiptProtector.Protect($"{share.Id:N}:{share.ConsumptionId:N}", TimeSpan.FromMinutes(10));
+        Response.Cookies.Append(ReceiptName(share.Id), receipt, ReceiptOptions());
+        await _auditLogger.LogAsync("external-user", "recipient", "share.access", true, "SecureShare", share.Id.ToString(), "Released by server.");
+        await _usageMetricsService.RecordAsync(DbUsageMetricsService.ShareAccessedKey, "external-user", "recipient");
 
-        try
-        {
-            await _notificationEmailService.NotifyShareAccessedAsync(share, email);
-        }
-        catch (Exception ex)
-        {
-            await _auditLogger.LogAsync("system", "mail-service", "mail.share-access.failed", false, "SecureShare", share.Id.ToString(), ex.GetBaseException().Message);
-        }
+        _notifications.Enqueue(share);
 
         return View("Credential", new ShareCredentialViewModel
         {
@@ -264,45 +268,50 @@ public class ShareController : Controller
 
     [HttpPost]
     [ValidateAntiForgeryToken]
-    public async Task<IActionResult> DeleteAfterRetrieve(Guid shareId, string recipientEmail)
+    public async Task<IActionResult> DeleteAfterRetrieve(Guid shareId)
     {
-        if (shareId == Guid.Empty)
+        var cookie = ReceiptName(shareId);
+        if (!Request.Cookies.TryGetValue(cookie, out var receipt))
         {
-            return BadRequest();
+            return NotFound();
         }
 
-        var normalizedEmail = (recipientEmail ?? string.Empty).Trim().ToLowerInvariant();
         try
         {
-            var share = await _shareStore.GetShareByIdAsync(shareId);
-
-            if (share is null)
+            var fields = _receiptProtector.Unprotect(receipt).Split(':');
+            if (fields.Length != 2 || fields[0] != shareId.ToString("N")
+                || !Guid.TryParseExact(fields[1], "N", out var consumptionId)
+                || !await _shareStore.DeleteConsumedAsync(shareId, consumptionId))
             {
-                await _auditLogger.LogAsync("external-user", normalizedEmail, "share.delete-after-retrieve", false, details: "Share not found.");
-                return View("Deleted");
+                return NotFound();
             }
 
-            await _shareStore.DeleteShareAsync(shareId);
-            await _auditLogger.LogAsync("external-user", normalizedEmail, "share.delete-after-retrieve", true, "SecureShare", shareId.ToString());
-
+            Response.Cookies.Delete(cookie, ReceiptOptions());
+            await _auditLogger.LogAsync("external-user", "recipient", "share.delete-after-retrieve", true, "SecureShare", shareId.ToString());
             return View("Deleted");
+        }
+        catch (CryptographicException)
+        {
+            return NotFound();
         }
         catch (DatabaseOperationException exception)
         {
-            await _auditLogger.LogAsync("external-user", normalizedEmail, "share.delete-after-retrieve", false, "SecureShare", shareId.ToString(), exception.DiagnosticMessage);
+            await _auditLogger.LogAsync("external-user", "recipient", "share.delete-after-retrieve", false, "SecureShare", shareId.ToString());
             return StatusCode(StatusCodes.Status503ServiceUnavailable, exception.UserMessage);
         }
     }
 
-    private string GetAuthenticatedEmail()
+    private static string ReceiptName(Guid id) => $"SekuraShare.Receipt.{id:N}";
+
+    private CookieOptions ReceiptOptions() => new()
     {
-        return User.FindFirstValue("preferred_username")?.Trim().ToLowerInvariant()
-               ?? User.FindFirstValue("email")?.Trim().ToLowerInvariant()
-               ?? User.FindFirstValue(ClaimTypes.Email)?.Trim().ToLowerInvariant()
-               ?? User.FindFirstValue("upn")?.Trim().ToLowerInvariant()
-               ?? User.FindFirstValue("unique_name")?.Trim().ToLowerInvariant()
-               ?? string.Empty;
-    }
+        HttpOnly = true,
+        Secure = true,
+        SameSite = SameSiteMode.Strict,
+        IsEssential = true,
+        Path = Request.PathBase.HasValue ? Request.PathBase.Value : "/",
+        MaxAge = TimeSpan.FromMinutes(10)
+    };
 
     private async Task<IActionResult?> EnforceShareAccessPauseAsync(SecureShare share, ShareAccessViewModel model, string email)
     {

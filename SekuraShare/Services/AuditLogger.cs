@@ -51,13 +51,20 @@ public class AuditLogger : IAuditLogger
     {
         var context = _httpContextAccessor.HttpContext;
         var sanitizedActorType = SanitizeForLogging(actorType) ?? string.Empty;
-        var sanitizedActorIdentifier = SanitizeForLogging(actorIdentifier) ?? string.Empty;
+        var external = actorType is "external-user" or "oidc-user";
+        var sanitizedActorIdentifier = external ? "recipient" : SanitizeForLogging(actorIdentifier) ?? string.Empty;
         var sanitizedOperation = SanitizeForLogging(operation) ?? string.Empty;
         var sanitizedTargetType = SanitizeForLogging(targetType);
         var sanitizedTargetId = SanitizeForLogging(targetId);
-        var sanitizedDetails = SanitizeForLogging(details);
-        var sanitizedIpAddress = SanitizeForLogging(context?.Connection.RemoteIpAddress?.ToString());
-        var sanitizedUserAgent = SanitizeForLogging(context?.Request.Headers.UserAgent.ToString());
+        // Only fixed messages may enter history. Exception text, tokens and form values are excluded.
+        var sanitizedDetails = details switch
+        {
+            "sign-in-completed" or "authentication-failed" or "remote-failure" or "challenge-issued"
+                or "Invalid login attempt." or "Password policy validation failed." or "Released by server."
+                or "Share expired." or "Information request expired." or "Access code mismatch."
+                or "Unapproved Entra recipient." or "Email mismatch." or "Invalid access code format." => details,
+            _ => null
+        };
         var sanitizedCorrelationId = SanitizeForLogging(context?.TraceIdentifier);
 
         var audit = new AuditLog
@@ -70,8 +77,6 @@ public class AuditLogger : IAuditLogger
             TargetType = sanitizedTargetType,
             TargetId = sanitizedTargetId,
             Details = sanitizedDetails,
-            IpAddress = sanitizedIpAddress,
-            UserAgent = sanitizedUserAgent,
             CorrelationId = sanitizedCorrelationId
         };
 
@@ -79,15 +84,10 @@ public class AuditLogger : IAuditLogger
         {
             await _auditLogSink.AddAuditAsync(audit, cancellationToken);
         }
-        catch (Exception exception)
+        catch (Exception)
         {
-            _logger.LogError(
-                exception,
-                "Audit persistence failed for Operation={Operation}, ActorType={ActorType}, Actor={Actor}, CorrelationId={CorrelationId}.",
-                sanitizedOperation,
-                sanitizedActorType,
-                sanitizedActorIdentifier,
-                sanitizedCorrelationId);
+            _logger.LogError("Audit persistence failed for {Operation}, correlation {CorrelationId}.",
+                sanitizedOperation, sanitizedCorrelationId);
         }
 
         if (!_consoleAuditLoggingOptions.Enabled)
@@ -95,54 +95,14 @@ public class AuditLogger : IAuditLogger
             return;
         }
 
-        var configuredLevel = (_consoleAuditLoggingOptions.Level ?? "INFO").Trim().ToUpperInvariant();
-        var message = "Audit event: Operation={Operation}, Success={Success}, ActorType={ActorType}, Actor={Actor}, TargetType={TargetType}, TargetId={TargetId}, CorrelationId={CorrelationId}, Details={Details}";
-
-        if (!success)
-        {
-            _logger.LogError(
-                message,
-                sanitizedOperation,
-                success,
-                sanitizedActorType,
-                sanitizedActorIdentifier,
-                sanitizedTargetType,
-                sanitizedTargetId,
-                sanitizedCorrelationId,
-                sanitizedDetails);
-
-            return;
-        }
-
-        if (configuredLevel == "ERROR")
+        var configuredLevel = _consoleAuditLoggingOptions.Level?.Trim().ToUpperInvariant();
+        if (success && configuredLevel == "ERROR")
         {
             return;
         }
 
-        if (configuredLevel == "DEBUG")
-        {
-            _logger.LogDebug(
-                message,
-                sanitizedOperation,
-                success,
-                sanitizedActorType,
-                sanitizedActorIdentifier,
-                sanitizedTargetType,
-                sanitizedTargetId,
-                sanitizedCorrelationId,
-                sanitizedDetails);
-            return;
-        }
-
-        _logger.LogInformation(
-            message,
-            sanitizedOperation,
-            success,
-            sanitizedActorType,
-            sanitizedActorIdentifier,
-            sanitizedTargetType,
-            sanitizedTargetId,
-            sanitizedCorrelationId,
-            sanitizedDetails);
+        var level = !success ? LogLevel.Error : configuredLevel == "DEBUG" ? LogLevel.Debug : LogLevel.Information;
+        _logger.Log(level, "Audit {Operation} success={Success} actorType={ActorType} correlation={CorrelationId}",
+            sanitizedOperation, success, sanitizedActorType, sanitizedCorrelationId);
     }
 }

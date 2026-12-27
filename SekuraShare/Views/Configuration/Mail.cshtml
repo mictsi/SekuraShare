@@ -7,7 +7,7 @@
     <div>
         <div class="page-eyebrow">Administration</div>
         <h1 class="page-title">Mail configuration</h1>
-        <p class="page-subtitle">Configure SMTP delivery and the editable templates used when a share is opened.</p>
+        <p class="page-subtitle">Configure SMTP delivery and the editable templates used when the server releases a share.</p>
     </div>
 </div>
 
@@ -63,11 +63,11 @@
             </div>
             <label class="toggle-card">
                 <input asp-for="NotifyAdminsOnShareAccess" class="form-check-input" />
-                <span>Email admins when a share is used</span>
+                <span>Email admins when the server releases a share</span>
             </label>
             <label class="toggle-card">
                 <input asp-for="NotifyCreatorOnShareAccess" class="form-check-input" />
-                <span>Email the share creator when a share is used</span>
+                <span>Email the current local owner when the server releases a share. Only addresses confirmed in Users are eligible.</span>
             </label>
         </div>
     </div>
@@ -83,12 +83,9 @@
         </div>
         <div class="surface-card surface-card--warning">
             <h2 class="surface-card__title">Template placeholders</h2>
+            <p>Recipients get separate messages. Personal placeholders in older templates are redacted.</p>
             <ul class="helper-list">
                 <li>{{ShareId}}</li>
-                <li>{{CreatedBy}}</li>
-                <li>{{RecipientEmail}}</li>
-                <li>{{SharedUsername}}</li>
-                <li>{{AccessedBy}}</li>
                 <li>{{AccessedAt}}</li>
                 <li>{{ExpiresAt}}</li>
                 <li>{{TimeZoneId}}</li>

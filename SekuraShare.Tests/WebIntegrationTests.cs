@@ -45,6 +45,9 @@ internal static class TestSqliteDatabase
 
         using var connection = new SqliteConnection(CreateConnectionString(databasePath));
         connection.Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = "PRAGMA journal_mode=WAL";
+        command.ExecuteNonQuery();
     }
 
     public static DbContextOptions<SqliteSekuraShareDbContext> CreateOptions(string databasePath)
@@ -75,7 +78,7 @@ internal sealed class TestSqliteSekuraShareDbContextFactory : ISekuraShareDbCont
     }
 }
 
-public class WebIntegrationTests : IClassFixture<TestWebApplicationFactory>
+public partial class WebIntegrationTests : IClassFixture<TestWebApplicationFactory>
 {
     private readonly TestWebApplicationFactory _factory;
 
@@ -549,8 +552,8 @@ public class WebIntegrationTests : IClassFixture<TestWebApplicationFactory>
         Assert.DoesNotContain(created.AccessCode, conflict);
         var revisitHtml = await client.GetStringAsync(created.RequestPath);
 
-        Assert.Contains("Update submitted request", revisitHtml, StringComparison.OrdinalIgnoreCase);
-        Assert.Contains("Last submitted", revisitHtml, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("Update submitted request", revisitHtml, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("Last submitted", revisitHtml, StringComparison.OrdinalIgnoreCase);
 
         var updateAccessResponse = await AccessInformationRequestAsync(client, created.RequestPath, partnerEmail, created.AccessCode);
         var updateAccessHtml = await updateAccessResponse.Content.ReadAsStringAsync();
@@ -609,6 +612,9 @@ public class WebIntegrationTests : IClassFixture<TestWebApplicationFactory>
         Assert.Contains("Update submitted information", protectedUpdateAccessHtml, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("Protect with extra password", protectedUpdateAccessHtml, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("Confirm extra password", protectedUpdateAccessHtml, StringComparison.OrdinalIgnoreCase);
+        var downgrade = await UpdateInformationRequestAsync(client, protectedUpdateAccessHtml, partnerEmail, created.AccessCode, plaintextResponse);
+        Assert.Equal(HttpStatusCode.BadRequest, downgrade.StatusCode);
+        Assert.Equal(request.EncryptedPartnerResponse, (await requestStore.GetInformationRequestByIdAsync(request.Id))!.EncryptedPartnerResponse);
     }
     [Fact]
     public async Task UsersCreate_WithSelectedRole_CreatesLocalUser()
@@ -1300,7 +1306,7 @@ public class WebIntegrationTests : IClassFixture<TestWebApplicationFactory>
         var deleteHtml = await deleteResponse.Content.ReadAsStringAsync();
 
         deleteResponse.EnsureSuccessStatusCode();
-        Assert.Contains("Password Deleted", deleteHtml, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("Share details removed", deleteHtml, StringComparison.OrdinalIgnoreCase);
 
         var secondAccess = await AccessShareAsync(client, created.SharePath, recipientEmail, created.AccessCode);
         var secondAccessHtml = await secondAccess.Content.ReadAsStringAsync();
@@ -1351,7 +1357,7 @@ public class WebIntegrationTests : IClassFixture<TestWebApplicationFactory>
             AllowAutoRedirect = true
         });
 
-        var auditStore = factory.Services.GetRequiredService<InMemoryAuditStore>();
+        var auditStore = factory.Services.GetRequiredService<IAuditLogSink>();
         await auditStore.AddAuditAsync(new AuditLog
         {
             TimestampUtc = DateTime.UtcNow.AddMonths(-7),
@@ -1390,7 +1396,7 @@ public class WebIntegrationTests : IClassFixture<TestWebApplicationFactory>
             AllowAutoRedirect = true
         });
 
-        var auditStore = factory.Services.GetRequiredService<InMemoryAuditStore>();
+        var auditStore = factory.Services.GetRequiredService<IAuditLogSink>();
         await auditStore.AddAuditAsync(new AuditLog
         {
             TimestampUtc = DateTime.UtcNow,
@@ -1569,7 +1575,10 @@ public class WebIntegrationTests : IClassFixture<TestWebApplicationFactory>
         const string password = "LocalSession!456";
         var created = await users.CreateAsync(new LocalUserUpsertRequest
         {
-            Username = username, Password = password, Roles = ["User"], IsTotpRequired = true
+            Username = username,
+            Password = password,
+            Roles = ["User"],
+            IsTotpRequired = true
         }, TestAdminAuth.Username);
         Assert.True(created.Succeeded, created.ErrorMessage);
         var setup = await users.EnsureTotpSetupAsync(created.User!.Id, username);
@@ -1832,7 +1841,7 @@ public class WebIntegrationTests : IClassFixture<TestWebApplicationFactory>
         request.Headers.Referrer = new Uri("https://localhost/informationrequest/response");
         return await client.SendAsync(request);
     }
-    private static async Task<HttpResponseMessage> AccessShareAsync(HttpClient client, string sharePath, string email, string code)
+    private static async Task<HttpResponseMessage> AccessShareAsync(HttpClient client, string sharePath, string email, string code, bool ready = true)
     {
         var accessPage = await client.GetStringAsync(sharePath);
         var antiForgery = ExtractAntiForgeryToken(accessPage);
@@ -1845,6 +1854,7 @@ public class WebIntegrationTests : IClassFixture<TestWebApplicationFactory>
                 ["__RequestVerificationToken"] = antiForgery,
                 ["Email"] = email,
                 ["Code"] = code,
+                ["BrowserReady"] = ready.ToString(),
                 ["Token"] = token
             })
         };
@@ -1967,7 +1977,7 @@ public class WebIntegrationTests : IClassFixture<TestWebApplicationFactory>
 
     private static string ExtractTotpManualKey(string html)
     {
-        var match = Regex.Match(html, "<label class=\"form-label\">Manual key</label>\\s*<input[^>]*value=\"(?<key>[A-Z2-7=]+)\"", RegexOptions.IgnoreCase);
+        var match = Regex.Match(html, "<label[^>]*>Manual key</label>\\s*<input[^>]*value=\"(?<key>[A-Z2-7=]+)\"", RegexOptions.IgnoreCase);
         if (!match.Success)
         {
             throw new InvalidOperationException("TOTP manual key not found in setup page.");
@@ -2056,7 +2066,7 @@ public class TestWebApplicationFactory : WebApplicationFactory<Program>
             {
                 ["Storage:Backend"] = "sqlite",
                 ["SqliteStorage:ConnectionString"] = TestSqliteDatabase.CreateConnectionString(DatabasePath),
-                ["SqliteStorage:ApplyMigrationsOnStartup"] = "false",
+                ["SqliteStorage:ApplyMigrationsOnStartup"] = "true",
                 ["AdminAuth:Username"] = TestAdminAuth.Username,
                 ["AdminAuth:PasswordHash"] = TestAdminAuth.PasswordHash,
                 ["Encryption:Passphrase"] = "unit-test-passphrase-1234567890-abcdef",
@@ -2070,16 +2080,9 @@ public class TestWebApplicationFactory : WebApplicationFactory<Program>
         {
             services.RemoveAll<DbContextOptions<SqliteSekuraShareDbContext>>();
             services.RemoveAll<ISekuraShareDbContextFactory>();
-            services.RemoveAll<IAuditLogSink>();
-            services.RemoveAll<IAuditLogReader>();
-            services.RemoveAll<IPlatformInitializationService>();
 
             services.AddSingleton(TestSqliteDatabase.CreateOptions(DatabasePath));
             services.AddSingleton<ISekuraShareDbContextFactory, TestSqliteSekuraShareDbContextFactory>();
-            services.AddSingleton<IPlatformInitializationService, TestSqlitePlatformInitializationService>();
-            services.AddSingleton<InMemoryAuditStore>();
-            services.AddSingleton<IAuditLogSink>(provider => provider.GetRequiredService<InMemoryAuditStore>());
-            services.AddSingleton<IAuditLogReader>(provider => provider.GetRequiredService<InMemoryAuditStore>());
         });
     }
 
@@ -2176,7 +2179,7 @@ internal sealed class SqliteTestWebApplicationFactory : WebApplicationFactory<Pr
             var overrides = new Dictionary<string, string?>
             {
                 ["Storage:Backend"] = "sqlite",
-                ["SqliteStorage:ApplyMigrationsOnStartup"] = "false",
+                ["SqliteStorage:ApplyMigrationsOnStartup"] = "true",
                 ["SqliteStorage:ConnectionString"] = TestSqliteDatabase.CreateConnectionString(DatabasePath),
                 ["AdminAuth:Username"] = TestAdminAuth.Username,
                 ["AdminAuth:PasswordHash"] = TestAdminAuth.PasswordHash,
@@ -2190,14 +2193,11 @@ internal sealed class SqliteTestWebApplicationFactory : WebApplicationFactory<Pr
 
         builder.ConfigureTestServices(services =>
         {
-            // SQLite migration locks can block indefinitely in test hosts; provider tests create the current schema directly.
             services.RemoveAll<DbContextOptions<SqliteSekuraShareDbContext>>();
             services.RemoveAll<ISekuraShareDbContextFactory>();
-            services.RemoveAll<IPlatformInitializationService>();
 
             services.AddSingleton(TestSqliteDatabase.CreateOptions(DatabasePath));
             services.AddSingleton<ISekuraShareDbContextFactory, TestSqliteSekuraShareDbContextFactory>();
-            services.AddSingleton<IPlatformInitializationService, TestSqlitePlatformInitializationService>();
         });
     }
 
@@ -2210,99 +2210,5 @@ internal sealed class SqliteTestWebApplicationFactory : WebApplicationFactory<Pr
             SqliteConnection.ClearAllPools();
             Directory.Delete(_databaseDirectory, recursive: true);
         }
-    }
-}
-
-internal sealed class TestSqlitePlatformInitializationService : IPlatformInitializationService
-{
-    private readonly ISekuraShareDbContextFactory _dbContextFactory;
-    private readonly ILocalUserService _localUserService;
-    private readonly ISystemConfigurationService _systemConfigurationService;
-    private readonly AdminAuthOptions _adminAuthOptions;
-    private bool _schemaInitialized;
-
-    public TestSqlitePlatformInitializationService(
-        ISekuraShareDbContextFactory dbContextFactory,
-        ILocalUserService localUserService,
-        ISystemConfigurationService systemConfigurationService,
-        IOptions<AdminAuthOptions> adminAuthOptions)
-    {
-        _dbContextFactory = dbContextFactory;
-        _localUserService = localUserService;
-        _systemConfigurationService = systemConfigurationService;
-        _adminAuthOptions = adminAuthOptions.Value;
-    }
-
-    public async Task InitializeAsync(CancellationToken cancellationToken = default)
-    {
-        if (!_schemaInitialized)
-        {
-            await using var dbContext = await _dbContextFactory.CreateDbContextAsync(cancellationToken);
-            cancellationToken.ThrowIfCancellationRequested();
-            dbContext.Database.EnsureDeleted();
-            dbContext.Database.EnsureCreated();
-            _schemaInitialized = true;
-        }
-
-        await _systemConfigurationService.GetConfigurationAsync(cancellationToken);
-
-        await _localUserService.EnsureTotpSecretsEncryptedAsync(cancellationToken);
-
-        if (!string.IsNullOrWhiteSpace(_adminAuthOptions.Username)
-            && !string.IsNullOrWhiteSpace(_adminAuthOptions.PasswordHash))
-        {
-            await _localUserService.EnsureBuiltInAdminAsync(_adminAuthOptions.Username, _adminAuthOptions.PasswordHash, cancellationToken);
-        }
-    }
-}
-
-internal sealed class InMemoryAuditStore : IAuditLogSink, IAuditLogReader
-{
-    private readonly List<AuditLog> _logs = [];
-    private readonly object _sync = new();
-
-    public Task AddAuditAsync(AuditLog auditLog, CancellationToken cancellationToken = default)
-    {
-        lock (_sync)
-        {
-            _logs.Add(Clone(auditLog));
-        }
-
-        return Task.CompletedTask;
-    }
-
-    public Task<IReadOnlyCollection<AuditLog>> GetLatestAsync(int take, CancellationToken cancellationToken = default)
-    {
-        List<AuditLog> latest;
-
-        lock (_sync)
-        {
-            latest = _logs
-                .OrderByDescending(x => x.TimestampUtc)
-                .Take(take)
-                .Select(Clone)
-                .ToList();
-        }
-
-        return Task.FromResult<IReadOnlyCollection<AuditLog>>(latest);
-    }
-
-    private static AuditLog Clone(AuditLog audit)
-    {
-        return new AuditLog
-        {
-            Id = audit.Id,
-            TimestampUtc = audit.TimestampUtc,
-            ActorType = audit.ActorType,
-            ActorIdentifier = audit.ActorIdentifier,
-            Operation = audit.Operation,
-            TargetType = audit.TargetType,
-            TargetId = audit.TargetId,
-            Success = audit.Success,
-            IpAddress = audit.IpAddress,
-            UserAgent = audit.UserAgent,
-            CorrelationId = audit.CorrelationId,
-            Details = audit.Details
-        };
     }
 }

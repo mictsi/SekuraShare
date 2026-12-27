@@ -13,6 +13,9 @@ public class SecureShare
     public DateTime CreatedAtUtc { get; set; }
     public DateTime ExpiresAtUtc { get; set; }
     public DateTime? LastAccessedAtUtc { get; set; }
+    public string? RecipientKey { get; set; }
+    public string? OwnerKey { get; set; }
+    public Guid? ConsumptionId { get; set; }
     public string CreatedBy { get; set; } = string.Empty;
     public bool RequireOidcLogin { get; set; }
     public int FailedAccessAttempts { get; set; }

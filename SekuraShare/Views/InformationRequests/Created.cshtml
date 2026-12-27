@@ -61,10 +61,7 @@
     </aside>
 </div>
 
-<section class="surface-card surface-card--info">
-    <h2 class="surface-card__title">Recommended delivery</h2>
-    <p class="surface-card__subtitle">Send the request link and access code through separate channels. The user can update their response until the expiration time.</p>
-</section>
+<partial name="_Invitation" model="(Model.RequestLink, Model.ExpiresAtUtc, Model.RequireOidcLogin, true, false)" />
 
 <div class="action-row">
     <a class="btn btn-primary" asp-action="Details" asp-route-id="@Model.RequestId">View request</a>

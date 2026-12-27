@@ -7,10 +7,7 @@
     <div>
         <div class="page-eyebrow">Account security</div>
         <h1 class="page-title">@(Model.IsReplacingExistingSetup ? "Change authenticator app" : "Authenticator app setup")</h1>
-        <p class="page-subtitle">Scan the QR code with an authenticator app, or enter the manual key. Print this page if you need an archival copy.</p>
-    </div>
-    <div class="page-header__actions no-print">
-        <button type="button" class="btn btn-outline-secondary" onclick="window.print()">Print setup</button>
+        <p class="page-subtitle">Scan the QR code with an authenticator app, or enter the manual key. Keep the QR code, key and provisioning URI private. Anyone with a copy can generate sign-in codes.</p>
     </div>
 </div>
 
@@ -26,10 +23,6 @@
         {
             <p class="surface-card__subtitle mb-0">This is a new authenticator setup. Your current authenticator remains active until this new code is verified.</p>
         }
-        else
-        {
-            <p class="surface-card__subtitle mb-0">Keep the manual key private. Anyone with this key can generate valid sign-in codes for this account.</p>
-        }
     </div>
 
     <div class="form-grid">
@@ -38,12 +31,12 @@
         </div>
         <div class="field-grid">
             <div>
-                <label class="form-label">Manual key</label>
-                <input class="form-control" value="@Model.SecretKey" readonly />
+                <label for="manualKey" class="form-label">Manual key</label>
+                <input id="manualKey" class="form-control" value="@Model.SecretKey" readonly />
             </div>
             <div>
-                <label class="form-label">Provisioning URI</label>
-                <textarea class="form-control" rows="4" readonly>@Model.ProvisioningUri</textarea>
+                <label for="provisioningUri" class="form-label">Provisioning URI</label>
+                <textarea id="provisioningUri" class="form-control" rows="4" readonly>@Model.ProvisioningUri</textarea>
             </div>
         </div>
     </div>

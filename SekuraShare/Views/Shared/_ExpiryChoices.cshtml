@@ -1,0 +1,40 @@
+@model (int Hours, DateTime? ExtendFromUtc)
+@{
+    var hours = new SortedSet<int> { 1, 2, 4, 8, 24, 48, 72, 96, 168 };
+    if (Model.Hours is >= 1 and <= 168)
+    {
+        hours.Add(Model.Hours);
+    }
+
+    var extending = Model.ExtendFromUtc.HasValue;
+    var startsAtUtc = Model.ExtendFromUtc ?? ApplicationTime.UtcNow;
+    var fieldName = extending ? "extendHours" : "ExpiryHours";
+}
+
+<fieldset>
+    <legend class="form-label fs-6">@(extending ? "Extend expiration by" : "Expiration")</legend>
+    <p class="form-text mt-0">
+        @(extending ? "New deadlines" : "Estimated deadlines if created now") in @ApplicationTime.TimeZoneId.
+    </p>
+    <div class="preset-grid">
+        @foreach (var duration in hours)
+        {
+            var label = duration switch
+            {
+                1 => "1 hour",
+                24 => "1 day",
+                _ when duration % 24 == 0 => $"{duration / 24} days",
+                _ => $"{duration} hours"
+            };
+            var deadline = ApplicationTime.ConvertUtcToApplicationTime(startsAtUtc.AddHours(duration));
+            <label class="preset-option">
+                <input class="preset-option__input" type="radio" name="@fieldName" value="@duration" checked="@(duration == Model.Hours)" required />
+                <span class="preset-option__content">
+                    <span>@label</span>
+                    <time datetime="@deadline.ToString("o")">@deadline.ToString("MMM d, HH:mm")</time>
+                </span>
+            </label>
+        }
+    </div>
+    @Html.ValidationMessage(fieldName, null, new { @class = "text-danger" })
+</fieldset>

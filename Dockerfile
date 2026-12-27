@@ -21,6 +21,7 @@ ENV ASPNETCORE_URLS=http://+:8080 \
 	Application__AuthenticationSlidingExpiration=true \
 	Kestrel__Endpoints__Http__Url=http://+:8080 \
 	Storage__Backend=sqlite \
+	DataProtection__KeyRingPath=/app/keys \
 	SqliteStorage__ConnectionString="Data Source=/app/data/sekurashare.db" \
 	SqliteStorage__ApplyMigrationsOnStartup=true \
 	SqlServerStorage__ConnectionString= \
@@ -53,6 +54,6 @@ ENV ASPNETCORE_URLS=http://+:8080 \
 EXPOSE 8080
 
 COPY --from=build /app/publish .
-RUN mkdir -p /app/data && chown -R app:app /app/data
+RUN install -d -m 0700 -o app -g app /app/data /app/keys
 USER app
 ENTRYPOINT ["dotnet", "SekuraShare.dll"]

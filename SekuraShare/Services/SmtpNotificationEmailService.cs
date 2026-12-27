@@ -38,9 +38,9 @@ public sealed class SmtpNotificationEmailService : INotificationEmailService
             }
         }
 
-        if (configuration.NotifyCreatorOnShareAccess)
+        if (configuration.NotifyCreatorOnShareAccess && share.OwnerKey is { } ownerKey)
         {
-            var creatorEmail = await _localUserService.ResolveEmailAsync(share.CreatedBy, cancellationToken);
+            var creatorEmail = await _localUserService.ResolveEmailAsync(ownerKey, cancellationToken);
             if (!string.IsNullOrWhiteSpace(creatorEmail))
             {
                 recipients.Add(creatorEmail);
@@ -55,10 +55,10 @@ public sealed class SmtpNotificationEmailService : INotificationEmailService
         var placeholders = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
         {
             ["{{ShareId}}"] = share.Id.ToString(),
-            ["{{CreatedBy}}"] = share.CreatedBy,
-            ["{{RecipientEmail}}"] = share.RecipientEmail,
-            ["{{SharedUsername}}"] = share.SharedUsername,
-            ["{{AccessedBy}}"] = accessedByIdentifier,
+            ["{{CreatedBy}}"] = "[private]",
+            ["{{RecipientEmail}}"] = "[private]",
+            ["{{SharedUsername}}"] = "[private]",
+            ["{{AccessedBy}}"] = "[private]",
             ["{{AccessedAt}}"] = share.LastAccessedAtUtc.HasValue ? _applicationTime.FormatUtcForDisplay(share.LastAccessedAtUtc.Value) : string.Empty,
             ["{{ExpiresAt}}"] = _applicationTime.FormatUtcForDisplay(share.ExpiresAtUtc),
             ["{{TimeZoneId}}"] = _applicationTime.TimeZoneId
@@ -66,22 +66,6 @@ public sealed class SmtpNotificationEmailService : INotificationEmailService
 
         var subject = ApplyTemplate(configuration.ShareAccessedSubjectTemplate, placeholders);
         var body = ApplyTemplate(configuration.ShareAccessedBodyTemplate, placeholders);
-
-        using var message = new MailMessage
-        {
-            From = string.IsNullOrWhiteSpace(configuration.SenderDisplayName)
-                ? new MailAddress(configuration.SenderEmail)
-                : new MailAddress(configuration.SenderEmail, configuration.SenderDisplayName),
-            Subject = subject,
-            Body = body,
-            BodyEncoding = Encoding.UTF8,
-            SubjectEncoding = Encoding.UTF8
-        };
-
-        foreach (var recipient in recipients)
-        {
-            message.To.Add(recipient);
-        }
 
         using var client = new SmtpClient(configuration.SmtpHost, configuration.SmtpPort)
         {
@@ -93,7 +77,19 @@ public sealed class SmtpNotificationEmailService : INotificationEmailService
             client.Credentials = new NetworkCredential(configuration.SmtpUsername, configuration.SmtpPassword);
         }
 
-        await client.SendMailAsync(message);
+        foreach (var recipient in recipients)
+        {
+            using var message = new MailMessage
+            {
+                From = new MailAddress(configuration.SenderEmail, configuration.SenderDisplayName),
+                Subject = subject,
+                Body = body,
+                BodyEncoding = Encoding.UTF8,
+                SubjectEncoding = Encoding.UTF8
+            };
+            message.To.Add(new MailAddress(recipient));
+            await client.SendMailAsync(message, cancellationToken);
+        }
     }
 
     private static IEnumerable<string> ParseRecipients(string? value)

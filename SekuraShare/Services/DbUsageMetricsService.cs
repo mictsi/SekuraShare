@@ -10,6 +10,7 @@ public sealed class DbUsageMetricsService : IUsageMetricsService
     public const string ShareAccessedKey = "share.accessed";
     public const string ShareRevokedKey = "share.revoked";
     public const string InformationRequestCreatedKey = "information-request.created";
+    public const string InformationRequestResponseRevisedKey = "information-request.response.revised";
     public const string InformationRequestResponseSubmittedKey = "information-request.response.submitted";
     public const string InformationRequestRevokedKey = "information-request.revoked";
     public const string ExpiredInformationRequestsDeletedKey = "information-request.expired.deleted";
@@ -48,41 +49,42 @@ public sealed class DbUsageMetricsService : IUsageMetricsService
                 async innerCancellationToken =>
                 {
                     await using var dbContext = await _dbContextFactory.CreateDbContextAsync(innerCancellationToken);
-                    var counter = await dbContext.UsageMetricCounters.SingleOrDefaultAsync(x => x.Key == normalizedKey, innerCancellationToken);
-                    if (counter is null)
+                    var now = DateTime.UtcNow;
+                    var counters = dbContext.UsageMetricCounters.Where(x => x.Key == normalizedKey);
+                    async Task<int> IncrementAsync() => await counters.ExecuteUpdateAsync(update => update
+                        .SetProperty(x => x.Count, x => x.Count + increment)
+                        .SetProperty(x => x.UpdatedAtUtc, now), innerCancellationToken);
+
+                    if (await IncrementAsync() == 0)
                     {
-                        counter = new UsageMetricCounter
+                        dbContext.UsageMetricCounters.Add(new UsageMetricCounter
                         {
                             Key = normalizedKey,
                             Count = increment,
-                            UpdatedAtUtc = DateTime.UtcNow
-                        };
-                        dbContext.UsageMetricCounters.Add(counter);
+                            UpdatedAtUtc = now
+                        });
+                        try
+                        {
+                            await dbContext.SaveChangesAsync(innerCancellationToken);
+                        }
+                        catch (DbUpdateException exception) when (exception.InnerException is
+                            Microsoft.Data.Sqlite.SqliteException { SqliteExtendedErrorCode: 1555 or 2067 }
+                            or Microsoft.Data.SqlClient.SqlException { Number: 2601 or 2627 }
+                            or Npgsql.PostgresException { SqlState: "23505" })
+                        {
+                            // A concurrent first event inserted this key.
+                            if (await IncrementAsync() != 1)
+                            {
+                                throw;
+                            }
+                        }
                     }
-                    else
-                    {
-                        counter.Count += increment;
-                        counter.UpdatedAtUtc = DateTime.UtcNow;
-                    }
-
-                    dbContext.UsageMetricEvents.Add(new UsageMetricEvent
-                    {
-                        TimestampUtc = DateTime.UtcNow,
-                        MetricKey = normalizedKey,
-                        ActorType = Trim(actorType, 32),
-                        ActorIdentifier = Trim(actorIdentifier, 256),
-                        Increment = increment,
-                        RelatedId = TrimNullable(relatedId, 128),
-                        Details = TrimNullable(details, 2048)
-                    });
-
-                    await dbContext.SaveChangesAsync(innerCancellationToken);
                 },
                 cancellationToken);
         }
-        catch (DatabaseOperationException exception)
+        catch (DatabaseOperationException)
         {
-            _logger.LogWarning(exception, "Best-effort usage metric write failed for {MetricKey}. {DiagnosticMessage}", normalizedKey, exception.DiagnosticMessage);
+            _logger.LogWarning("Best-effort usage metric write failed for {MetricKey}.", normalizedKey);
         }
     }
 
@@ -121,17 +123,6 @@ public sealed class DbUsageMetricsService : IUsageMetricsService
     private static string Trim(string? value, int maxLength)
     {
         var normalized = (value ?? string.Empty).Trim();
-        return normalized.Length <= maxLength ? normalized : normalized[..maxLength];
-    }
-
-    private static string? TrimNullable(string? value, int maxLength)
-    {
-        var normalized = string.IsNullOrWhiteSpace(value) ? null : value.Trim();
-        if (normalized is null)
-        {
-            return null;
-        }
-
         return normalized.Length <= maxLength ? normalized : normalized[..maxLength];
     }
 }

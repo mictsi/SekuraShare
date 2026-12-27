@@ -1,0 +1,76 @@
+@model LegacyAccessPage
+@{
+    ViewData["Title"] = "Review legacy access";
+}
+
+<div class="page-header">
+    <div>
+        <div class="page-eyebrow">Administration</div>
+        <h1 class="page-title">Review legacy access</h1>
+        <p class="page-subtitle">Verify each identity independently. A previous name or email may now belong to someone else. Leave uncertain links unresolved or revoke and reissue them.</p>
+    </div>
+    <a class="btn btn-outline-secondary" asp-action="Index">Back to users</a>
+</div>
+@if (TempData["StatusMessage"] is string status)
+{
+    <div class="alert alert-info" role="status">@status</div>
+}
+@if (Model.Items.Count == 0)
+{
+    <p>No unresolved links on this page.</p>
+}
+@foreach (var item in Model.Items)
+{
+    <section class="surface-card form-section">
+        <h2 class="surface-card__title">@(item.TargetType == nameof(SecureShare) ? "Share" : "Information request") for @item.RecipientEmail</h2>
+        <p>Created by @item.CreatedBy on @ApplicationTime.FormatUtcForDisplay(item.CreatedAtUtc) · @item.Id</p>
+        @if (item.NeedsOwner)
+        {
+            <form method="post" asp-action="AssignLegacyAccess" class="field-grid">
+                <input type="hidden" name="page" value="@Model.Page" />
+                <input type="hidden" name="id" value="@item.Id" />
+                <input type="hidden" name="targetType" value="@item.TargetType" />
+                <input type="hidden" name="kind" value="owner" />
+                <label for="owner-@item.Id">Verified local owner and account ID</label>
+                <select class="form-select" name="accountId" id="owner-@item.Id" required>
+                    <option value="">Select an account</option>
+                    @foreach (var owner in Model.Owners)
+                    {
+                        <option value="@owner.Key">@owner.Value (@owner.Key)</option>
+                    }
+                </select>
+                <label><input type="checkbox" name="confirmed" value="true" required /> I verified this account ID and authorize it to manage the link and view any submitted response.</label>
+                <div><button class="btn btn-primary" type="submit">Assign owner permanently</button></div>
+            </form>
+        }
+        @if (item.NeedsRecipient)
+        {
+            @if (Model.Recipients.TryGetValue(item.RecipientEmail, out var objectId))
+            {
+                <form method="post" asp-action="AssignLegacyAccess" class="field-grid">
+                    <input type="hidden" name="page" value="@Model.Page" />
+                    <input type="hidden" name="id" value="@item.Id" />
+                    <input type="hidden" name="targetType" value="@item.TargetType" />
+                    <input type="hidden" name="kind" value="recipient" />
+                    <input type="hidden" name="accountId" value="@objectId" />
+                    <label><input type="checkbox" name="confirmed" value="true" required /> I verified that Entra object @objectId is the intended recipient for @item.RecipientEmail.</label>
+                    <div><button class="btn btn-primary" type="submit">Assign recipient permanently</button></div>
+                </form>
+            }
+            else
+            {
+                <p>No Entra identity is approved for this recipient. Configure an approved object ID before assigning access.</p>
+            }
+        }
+    </section>
+}
+<nav class="action-row" aria-label="Legacy access pages">
+    @if (Model.Page > 1)
+    {
+        <a asp-action="LegacyAccess" asp-route-page="@(Model.Page - 1)">Previous</a>
+    }
+    @if (Model.HasNext)
+    {
+        <a asp-action="LegacyAccess" asp-route-page="@(Model.Page + 1)">Next</a>
+    }
+</nav>

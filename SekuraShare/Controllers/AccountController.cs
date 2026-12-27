@@ -6,6 +6,7 @@ using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.Authentication.OpenIdConnect;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Mvc.Filters;
 using Microsoft.Extensions.Options;
 using SekuraShare.Models;
 using SekuraShare.Options;
@@ -130,7 +131,7 @@ public class AccountController : Controller
         return RedirectToAction(nameof(PostLogin), new { returnUrl });
     }
 
-    [Authorize]
+    [Authorize(AuthenticationSchemes = LocalSessionValidator.PendingScheme)]
     [HttpGet]
     public async Task<IActionResult> Totp(string? returnUrl = null)
     {
@@ -149,7 +150,7 @@ public class AccountController : Controller
         return View(new TotpVerificationViewModel { Username = user.Username });
     }
 
-    [Authorize]
+    [Authorize(AuthenticationSchemes = LocalSessionValidator.PendingScheme)]
     [HttpPost]
     [ValidateAntiForgeryToken]
     public async Task<IActionResult> Totp(TotpVerificationViewModel model, string? returnUrl = null)
@@ -194,7 +195,7 @@ public class AccountController : Controller
         return RedirectToAction(nameof(PostLogin), new { returnUrl });
     }
 
-    [Authorize]
+    [Authorize(AuthenticationSchemes = LocalSessionValidator.PendingScheme)]
     [HttpGet]
     public async Task<IActionResult> SecondFactor(string? returnUrl = null)
     {
@@ -231,7 +232,7 @@ public class AccountController : Controller
         });
     }
 
-    [Authorize]
+    [Authorize(AuthenticationSchemes = LocalSessionValidator.PendingScheme)]
     [HttpGet]
     public async Task<IActionResult> SecondFactorSetup(string? returnUrl = null)
     {
@@ -253,7 +254,7 @@ public class AccountController : Controller
         });
     }
 
-    [Authorize]
+    [Authorize(AuthenticationSchemes = LocalSessionValidator.PendingScheme)]
     [HttpGet]
     public async Task<IActionResult> PasskeySetup(string? returnUrl = null)
     {
@@ -275,7 +276,7 @@ public class AccountController : Controller
         });
     }
 
-    [Authorize]
+    [Authorize(AuthenticationSchemes = LocalSessionValidator.PendingScheme)]
     [HttpGet]
     public async Task<IActionResult> PasskeyLogin(string? returnUrl = null)
     {
@@ -298,7 +299,7 @@ public class AccountController : Controller
         });
     }
 
-    [Authorize]
+    [Authorize(AuthenticationSchemes = LocalSessionValidator.PendingScheme)]
     [HttpPost]
     [ValidateAntiForgeryToken]
     public async Task<IActionResult> PasskeyAssertionOptions()
@@ -324,7 +325,7 @@ public class AccountController : Controller
         return Content(optionsJson, "application/json");
     }
 
-    [Authorize]
+    [Authorize(AuthenticationSchemes = LocalSessionValidator.PendingScheme)]
     [HttpPost]
     [ValidateAntiForgeryToken]
     public async Task<IActionResult> PasskeyAssertionVerify([FromBody] PasskeyAssertionVerifyRequest request)
@@ -346,7 +347,7 @@ public class AccountController : Controller
             return Json(new { succeeded = false, error = BuildLoginPausedMessage(attempt.PausedUntilUtc!.Value) });
         }
 
-        var result = await _passkeyService.CompleteAssertionAsync(pendingUser.Id, optionsJson, request.Response ?? string.Empty);
+        var result = await _passkeyService.CompleteAssertionAsync(pendingUser.Id, optionsJson, request.Response ?? string.Empty, expectedStamp: SessionStamp);
         if (!result.Succeeded)
         {
             await _auditLogger.LogAsync("admin", pendingUser.Username, "local-user.passkey.login", false, targetType: "LocalUser", targetId: pendingUser.Id.ToString(), details: result.ErrorMessage);
@@ -370,7 +371,7 @@ public class AccountController : Controller
         return Json(new { succeeded = true, redirectUrl });
     }
 
-    [Authorize]
+    [Authorize(AuthenticationSchemes = LocalSessionValidator.EnrollmentSchemes)]
     [HttpPost]
     [ValidateAntiForgeryToken]
     public async Task<IActionResult> PasskeyRegistrationOptions()
@@ -388,7 +389,7 @@ public class AccountController : Controller
         return Content(optionsJson, "application/json");
     }
 
-    [Authorize]
+    [Authorize(AuthenticationSchemes = LocalSessionValidator.EnrollmentSchemes)]
     [HttpPost]
     [ValidateAntiForgeryToken]
     public async Task<IActionResult> PasskeyRegister([FromBody] PasskeyRegisterRequest request)
@@ -449,7 +450,7 @@ public class AccountController : Controller
             return Forbid();
         }
 
-        var result = await _passkeyService.RemovePasskeyAsync(user.Id, id);
+        var result = await _passkeyService.RemovePasskeyAsync(user.Id, id, expectedStamp: SessionStamp);
         if (!result.Succeeded)
         {
             TempData["StatusMessage"] = result.ErrorMessage ?? "The passkey could not be removed.";
@@ -457,11 +458,13 @@ public class AccountController : Controller
         }
 
         await _auditLogger.LogAsync(GetCurrentActorType(), user.Username, "local-user.passkey.remove", true, targetType: "LocalUser", targetId: user.Id.ToString(), details: $"Passkey removed: {result.Passkey?.DisplayName}");
-        TempData["StatusMessage"] = "Passkey removed.";
+        user.SecurityStamp = result.SecurityStamp!.Value;
+        await SignInLocalUserAsync(user);
+        TempData["StatusMessage"] = "Passkey removed. Other sessions have been signed out.";
         return RedirectToAction(nameof(Profile));
     }
 
-    [Authorize]
+    [Authorize(AuthenticationSchemes = LocalSessionValidator.EnrollmentSchemes)]
     [HttpGet]
     public async Task<IActionResult> TotpSetup(string? returnUrl = null)
     {
@@ -491,7 +494,7 @@ public class AccountController : Controller
             }
         }
 
-        var result = await _localUserService.EnsureTotpSetupAsync(localUserId.Value, GetCurrentUserIdentifier());
+        var result = await _localUserService.EnsureTotpSetupAsync(localUserId.Value, GetCurrentUserIdentifier(), expectedStamp: SessionStamp);
         if (!result.Succeeded || result.User is null || result.Setup is null)
         {
             TempData["StatusMessage"] = result.ErrorMessage ?? "Unable to start authenticator app setup.";
@@ -511,7 +514,7 @@ public class AccountController : Controller
         });
     }
 
-    [Authorize]
+    [Authorize(AuthenticationSchemes = LocalSessionValidator.EnrollmentSchemes)]
     [HttpPost]
     [ValidateAntiForgeryToken]
     public async Task<IActionResult> TotpSetup(TotpSetupViewModel model, string? returnUrl = null)
@@ -542,11 +545,11 @@ public class AccountController : Controller
             }
         }
 
-        var setupResult = await _localUserService.EnsureTotpSetupAsync(localUserId.Value, GetCurrentUserIdentifier());
+        var setupResult = await _localUserService.EnsureTotpSetupAsync(localUserId.Value, GetCurrentUserIdentifier(), expectedStamp: SessionStamp, allowCreate: false);
         if (!setupResult.Succeeded || setupResult.User is null || setupResult.Setup is null)
         {
-            ModelState.AddModelError(string.Empty, setupResult.ErrorMessage ?? "Unable to load authenticator app setup.");
-            return View(model);
+            TempData["StatusMessage"] = setupResult.ErrorMessage ?? "Unable to load authenticator app setup.";
+            return RedirectToAction(nameof(TotpSetup), new { returnUrl });
         }
 
         model.Username = setupResult.User.Username;
@@ -601,7 +604,7 @@ public class AccountController : Controller
     {
         if (Url.IsLocalUrl(returnUrl))
         {
-            return Redirect(returnUrl!);
+            return LocalRedirect(returnUrl!);
         }
 
         if (User.IsInRole(_adminRoleName) || User.IsInRole(_userRoleName))
@@ -629,18 +632,10 @@ public class AccountController : Controller
 
         await _auditLogger.LogAsync(
             "admin",
-            User.FindFirstValue("preferred_username")
-                ?? User.FindFirstValue("email")
-                ?? User.FindFirstValue("upn")
-                ?? User.FindFirstValue("unique_name")
-                ?? User.FindFirstValue(ClaimTypes.Name)
-                ?? User.Identity?.Name
-                ?? User.FindFirstValue("oid")
-                ?? User.FindFirstValue(ClaimTypes.NameIdentifier)
-                ?? "unknown",
+            SignInIdentity.GetOwnerKey(User) ?? "unknown",
             "oidc.login.attempt",
             true,
-            details: $"OIDC challenge initiated. returnUrl={returnUrl ?? string.Empty}");
+            details: "challenge-issued");
 
         var properties = new AuthenticationProperties { RedirectUri = redirectUri };
         return Challenge(properties, OpenIdConnectDefaults.AuthenticationScheme);
@@ -652,6 +647,7 @@ public class AccountController : Controller
     {
         var username = User.Identity?.Name ?? "unknown";
 
+        await HttpContext.SignOutAsync(LocalSessionValidator.PendingScheme);
         await HttpContext.SignOutAsync(CookieAuthenticationDefaults.AuthenticationScheme);
         await _auditLogger.LogAsync("admin", username, "admin.logout", true);
 
@@ -754,6 +750,17 @@ public class AccountController : Controller
         return View(model);
     }
 
+    /// <summary>Discard untrusted redirect destinations before passing them through sign-in and enrollment.</summary>
+    public override void OnActionExecuting(ActionExecutingContext context)
+    {
+        if (context.ActionArguments.TryGetValue("returnUrl", out var value) && !Url.IsLocalUrl(value as string))
+        {
+            context.ActionArguments["returnUrl"] = null;
+        }
+
+        base.OnActionExecuting(context);
+    }
+
     private string BuildLoginPausedMessage(DateTime pauseExpiryUtc)
     {
         var remainingMinutes = Math.Max(1, (int)Math.Ceiling((pauseExpiryUtc - _applicationTime.UtcNow).TotalMinutes));
@@ -797,6 +804,7 @@ public class AccountController : Controller
             claims.Add(new Claim(ClaimTypes.Role, role));
         }
 
+        await HttpContext.SignOutAsync(LocalSessionValidator.PendingScheme);
         var principal = new ClaimsPrincipal(new ClaimsIdentity(claims, CookieAuthenticationDefaults.AuthenticationScheme));
         await HttpContext.SignInAsync(
             CookieAuthenticationDefaults.AuthenticationScheme,
@@ -817,15 +825,16 @@ public class AccountController : Controller
             new("auth_source", "local-totp-pending")
         };
 
-        var principal = new ClaimsPrincipal(new ClaimsIdentity(claims, CookieAuthenticationDefaults.AuthenticationScheme));
+        await HttpContext.SignOutAsync(CookieAuthenticationDefaults.AuthenticationScheme);
+        var principal = new ClaimsPrincipal(new ClaimsIdentity(claims, LocalSessionValidator.PendingScheme));
         await HttpContext.SignInAsync(
-            CookieAuthenticationDefaults.AuthenticationScheme,
+            LocalSessionValidator.PendingScheme,
             principal,
             new AuthenticationProperties
             {
                 IsPersistent = false,
                 AllowRefresh = false,
-                ExpiresUtc = DateTimeOffset.UtcNow.AddMinutes(10)
+                ExpiresUtc = DateTimeOffset.UtcNow.Add(LocalSessionValidator.EnrollmentLifetime)
             });
     }
 

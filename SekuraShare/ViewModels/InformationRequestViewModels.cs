@@ -23,9 +23,6 @@ public class InformationRequestAccessViewModel
     public string Token { get; set; } = string.Empty;
 
     public bool RequireOidcLogin { get; set; }
-    public bool HasSubmittedResponse { get; set; }
-    public DateTime? ExpiresAtUtc { get; set; }
-    public DateTime? LastSubmittedAtUtc { get; set; }
 }
 
 public class InformationRequestResponseViewModel

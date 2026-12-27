@@ -21,4 +21,5 @@ public class ShareAccessViewModel
     [RegularExpression("^[A-Fa-f0-9]{32}$", ErrorMessage = "Invalid link token format.")]
     public string Token { get; set; } = string.Empty;
     public bool RequireOidcLogin { get; set; }
+    public bool BrowserReady { get; set; }
 }

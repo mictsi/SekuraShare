@@ -2,7 +2,6 @@ using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.OpenIdConnect;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Options;
-using System.Security.Claims;
 using SekuraShare.Models;
 using SekuraShare.Options;
 using SekuraShare.Services;
@@ -71,7 +70,7 @@ public class InformationRequestController : Controller
                 return Forbid();
             }
 
-            if (User.Identity?.IsAuthenticated != true)
+            if (User.Identity?.IsAuthenticated != true || User.HasClaim("auth_source", "local"))
             {
                 return Challenge(new AuthenticationProperties
                 {
@@ -79,10 +78,10 @@ public class InformationRequestController : Controller
                 }, OpenIdConnectDefaults.AuthenticationScheme);
             }
 
-            var oidcEmail = GetAuthenticatedEmail();
+            var oidcEmail = SignInIdentity.GetRecipientEmail(User, _oidcAuthOptions, request.RecipientKey);
             if (string.IsNullOrWhiteSpace(oidcEmail))
             {
-                await _auditLogger.LogAsync("oidc-user", "unknown", "information-request.access", false, details: "Microsoft Entra ID-authenticated user has no usable email claim.");
+                await _auditLogger.LogAsync("oidc-user", "unknown", "information-request.access", false, details: "Unapproved Entra recipient.");
                 return Forbid();
             }
 
@@ -133,6 +132,11 @@ public class InformationRequestController : Controller
 
         var request = validation.Request!;
         var wasUpdate = HasSubmittedResponse(request);
+        if (SecretEncryptionModes.IsClientEncrypted(request.ResponseEncryptionMode) && !model.UseClientEncryption)
+        {
+            return BadRequest("This response requires browser encryption.");
+        }
+
         ValidateResponsePayload(model);
 
         if (!ModelState.IsValid)
@@ -140,6 +144,7 @@ public class InformationRequestController : Controller
             var redisplayModel = BuildResponseModel(request, validation.Email, model.Code);
             redisplayModel.PartnerResponse = model.PartnerResponse;
             redisplayModel.UseClientEncryption = model.UseClientEncryption;
+            redisplayModel.ClientEncryptedPartnerResponsePayload = model.ClientEncryptedPartnerResponsePayload;
             return View("Response", redisplayModel);
         }
 
@@ -165,11 +170,12 @@ public class InformationRequestController : Controller
             var redisplayModel = BuildResponseModel(request, validation.Email, model.Code);
             redisplayModel.PartnerResponse = model.PartnerResponse;
             redisplayModel.UseClientEncryption = model.UseClientEncryption;
+            redisplayModel.ClientEncryptedPartnerResponsePayload = model.ClientEncryptedPartnerResponsePayload;
             return View("Response", redisplayModel);
         }
 
         await _auditLogger.LogAsync("external-user", validation.Email, "information-request.response.update", true, "InformationRequest", request.Id.ToString(), $"Response updated. responseEncryptionMode={request.ResponseEncryptionMode}");
-        await _usageMetricsService.RecordAsync(DbUsageMetricsService.InformationRequestResponseSubmittedKey, "external-user", validation.Email, relatedId: request.Id.ToString(), details: "Information request response updated.");
+        await _usageMetricsService.RecordAsync(wasUpdate ? DbUsageMetricsService.InformationRequestResponseRevisedKey : DbUsageMetricsService.InformationRequestResponseSubmittedKey, "external-user", "recipient");
 
         return RedirectToAction(nameof(Submitted), new { protectedResponse = model.UseClientEncryption, updated = wasUpdate });
     }
@@ -217,8 +223,6 @@ public class InformationRequestController : Controller
             return PartnerAccessValidation.Failed(View(viewName, viewModel));
         }
 
-        SetInformationRequestAccessSummary(viewModel, request);
-
         if (request.RequireOidcLogin)
         {
             if (!_oidcAuthOptions.Enabled)
@@ -226,7 +230,7 @@ public class InformationRequestController : Controller
                 return PartnerAccessValidation.Failed(Forbid());
             }
 
-            if (User.Identity?.IsAuthenticated != true)
+            if (User.Identity?.IsAuthenticated != true || User.HasClaim("auth_source", "local"))
             {
                 return PartnerAccessValidation.Failed(Challenge(new AuthenticationProperties
                 {
@@ -234,12 +238,11 @@ public class InformationRequestController : Controller
                 }, OpenIdConnectDefaults.AuthenticationScheme));
             }
 
-            var oidcEmail = GetAuthenticatedEmail();
+            var oidcEmail = SignInIdentity.GetRecipientEmail(User, _oidcAuthOptions, request.RecipientKey);
             if (string.IsNullOrWhiteSpace(oidcEmail))
             {
-                await _auditLogger.LogAsync("oidc-user", "unknown", "information-request.access", false, details: "Microsoft Entra ID-authenticated user has no usable email claim.");
-                ModelState.AddModelError(string.Empty, "Unable to resolve your Microsoft Entra ID email from token claims.");
-                return PartnerAccessValidation.Failed(View(viewName, viewModel));
+                await _auditLogger.LogAsync("oidc-user", "unknown", "information-request.access", false, details: "Unapproved Entra recipient.");
+                return PartnerAccessValidation.Failed(Forbid());
             }
 
             email = oidcEmail;
@@ -303,23 +306,8 @@ public class InformationRequestController : Controller
         return new InformationRequestAccessViewModel
         {
             Token = token,
-            RequireOidcLogin = request?.RequireOidcLogin ?? false,
-            HasSubmittedResponse = HasSubmittedResponse(request),
-            ExpiresAtUtc = request?.ExpiresAtUtc,
-            LastSubmittedAtUtc = request?.LastSubmittedAtUtc
+            RequireOidcLogin = request?.RequireOidcLogin ?? false
         };
-    }
-
-    private static void SetInformationRequestAccessSummary(object viewModel, InformationRequest request)
-    {
-        if (viewModel is not InformationRequestAccessViewModel accessModel)
-        {
-            return;
-        }
-
-        accessModel.HasSubmittedResponse = HasSubmittedResponse(request);
-        accessModel.ExpiresAtUtc = request.ExpiresAtUtc;
-        accessModel.LastSubmittedAtUtc = request.LastSubmittedAtUtc;
     }
 
     private static bool HasSubmittedResponse(InformationRequest? request)
@@ -370,6 +358,7 @@ public class InformationRequestController : Controller
     {
         if (model.UseClientEncryption)
         {
+            model.PartnerResponse = string.Empty;
             ModelState.Remove(nameof(model.PartnerResponse));
 
             if (!ClientEncryptedSecretPayload.TryValidate(model.ClientEncryptedPartnerResponsePayload, out var errorMessage))
@@ -452,16 +441,6 @@ public class InformationRequestController : Controller
         }
 
         return View(viewName, model);
-    }
-
-    private string GetAuthenticatedEmail()
-    {
-        return User.FindFirstValue("preferred_username")?.Trim().ToLowerInvariant()
-               ?? User.FindFirstValue("email")?.Trim().ToLowerInvariant()
-               ?? User.FindFirstValue(ClaimTypes.Email)?.Trim().ToLowerInvariant()
-               ?? User.FindFirstValue("upn")?.Trim().ToLowerInvariant()
-               ?? User.FindFirstValue("unique_name")?.Trim().ToLowerInvariant()
-               ?? string.Empty;
     }
 
     private static void SetRequireOidcLogin(object viewModel, bool value)

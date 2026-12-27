@@ -7,7 +7,7 @@ set -euo pipefail
 #   ./start-docker.sh start        Build the image and start the container
 #   ./start-docker.sh stop         Stop the container
 #   ./start-docker.sh clean        Stop and remove container + image (data volume kept)
-#   ./start-docker.sh clean --all  Also remove the data volume (deletes the SQLite database)
+#   ./start-docker.sh clean --all  Also delete the SQLite database and session keys
 #
 # Required environment for 'start' (can also be placed in .env.prod next to
 # this script; copy it from .env.template):
@@ -120,12 +120,12 @@ clean() {
 	local remove_volume="${1:-}"
 
 	if [[ "$remove_volume" == "--all" ]]; then
-		echo "Removing container, image, and data volume (deletes the SQLite database)..."
+		echo "Removing container, image, SQLite database and session keys..."
 		compose down --rmi all --volumes
 	else
 		echo "Removing container and image (data volume kept)..."
 		compose down --rmi all
-		echo "Data volume $VOLUME_NAME kept. Use './start-docker.sh clean --all' to remove it."
+		echo "Data volume $VOLUME_NAME and session keys kept. Use './start-docker.sh clean --all' to delete both."
 	fi
 
 	echo "Clean complete."

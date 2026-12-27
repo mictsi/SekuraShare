@@ -50,6 +50,9 @@ public abstract class SekuraShareDbContext : DbContext
         shares.Property(x => x.AccessPausedUntilUtc).HasConversion(NullableUtcDateTimeConverter);
         shares.HasIndex(x => x.AccessToken).IsUnique();
         shares.HasIndex(x => x.CreatedBy);
+        shares.Property(x => x.RecipientKey).HasMaxLength(128);
+        shares.Property(x => x.OwnerKey).HasMaxLength(128);
+        shares.HasIndex(x => new { x.OwnerKey, x.CreatedAtUtc });
         shares.HasIndex(x => x.ExpiresAtUtc);
 
         var informationRequests = modelBuilder.Entity<InformationRequest>();
@@ -70,6 +73,9 @@ public abstract class SekuraShareDbContext : DbContext
         informationRequests.Property(x => x.AccessPausedUntilUtc).HasConversion(NullableUtcDateTimeConverter);
         informationRequests.HasIndex(x => x.AccessToken).IsUnique();
         informationRequests.HasIndex(x => x.CreatedBy);
+        informationRequests.Property(x => x.RecipientKey).HasMaxLength(128);
+        informationRequests.Property(x => x.OwnerKey).HasMaxLength(128);
+        informationRequests.HasIndex(x => new { x.OwnerKey, x.CreatedAtUtc });
         informationRequests.HasIndex(x => x.ExpiresAtUtc);
         var auditLogs = modelBuilder.Entity<AuditLog>();
         auditLogs.ToTable("AuditLogs");

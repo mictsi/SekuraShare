@@ -16,6 +16,14 @@ if (AdminPasswordHashCli.TryRun(args))
 
 var builder = WebApplication.CreateBuilder(args);
 builder.Configuration.AddEnvironmentVariables();
+// Request diagnostics may include bearer links, query strings or database values.
+builder.Logging.AddFilter("Microsoft.AspNetCore", LogLevel.Warning);
+builder.Logging.AddFilter("Microsoft.AspNetCore.Hosting.Diagnostics", LogLevel.None);
+builder.Logging.AddFilter("Microsoft.AspNetCore.Authentication.OpenIdConnect", LogLevel.None);
+builder.Logging.AddFilter("Microsoft.AspNetCore.Diagnostics", LogLevel.None);
+builder.Logging.AddFilter("Microsoft.EntityFrameworkCore.Database.Command", LogLevel.None);
+builder.Logging.AddFilter("Microsoft.EntityFrameworkCore.Update", LogLevel.None);
+builder.Services.AddPersistentKeyRing(builder.Configuration, builder.Environment);
 
 builder.Services
     .AddOptions<ApplicationOptions>()
@@ -54,7 +62,18 @@ builder.Services
         options => EncryptionOptions.IsValidPassphrase(options.Passphrase),
         $"Encryption:Passphrase is required and must be at least {EncryptionOptions.MinimumPassphraseLength} characters long.")
     .ValidateOnStart();
-builder.Services.Configure<ShareOptions>(builder.Configuration.GetSection(ShareOptions.SectionName));
+builder.Services.AddOptions<ShareOptions>()
+    .Bind(builder.Configuration.GetSection(ShareOptions.SectionName))
+    .Validate(options => options.DefaultExpiryHours is >= 1 and <= 168, "Default expiry must be 1–168 hours.")
+    .ValidateOnStart();
+builder.Services.AddOptions<PrivacyOptions>()
+    .Bind(builder.Configuration.GetSection("Privacy"))
+    .Validate(options => options.AuditRetentionDays is >= 1 and <= 3650, "Audit retention must be 1–3650 days.")
+    .ValidateOnStart();
+builder.Services.AddSingleton<NotificationQueue>();
+builder.Services.AddHostedService(provider => provider.GetRequiredService<NotificationQueue>());
+builder.Services.AddSingleton<DashboardQueries>();
+builder.Services.AddSingleton<HistoryCleanup>();
 builder.Services
     .AddOptions<ForwardedHeadersProxyOptions>()
     .Bind(builder.Configuration.GetSection(ForwardedHeadersProxyOptions.SectionName))
@@ -65,7 +84,11 @@ builder.Services
         options => !options.Enabled || options.KnownProxies.Length > 0 || options.KnownNetworks.Length > 0,
         "ForwardedHeaders is enabled but no trusted proxies are configured. Set ForwardedHeaders:KnownProxies and/or ForwardedHeaders:KnownNetworks so forwarded headers are only accepted from trusted sources.")
     .ValidateOnStart();
-builder.Services.Configure<OidcAuthOptions>(builder.Configuration.GetSection(OidcAuthOptions.SectionName));
+builder.Services
+    .AddOptions<OidcAuthOptions>()
+    .Bind(builder.Configuration.GetSection(OidcAuthOptions.SectionName))
+    .Validate(SignInIdentity.HasValidRecipients, "OIDC recipient addresses and object IDs must be valid and unique.")
+    .ValidateOnStart();
 builder.Services.Configure<ConsoleAuditLoggingOptions>(builder.Configuration.GetSection(ConsoleAuditLoggingOptions.SectionName));
 builder.Services.AddAntiforgery();
 builder.Services
@@ -76,7 +99,12 @@ builder.Services
         options.Cookie.Path = string.IsNullOrEmpty(normalizedPathBase) ? "/" : normalizedPathBase;
     });
 
-builder.Services.AddControllersWithViews();
+builder.Services.AddControllersWithViews(options =>
+    options.Filters.Add(new Microsoft.AspNetCore.Mvc.ResponseCacheAttribute
+    {
+        NoStore = true,
+        Location = Microsoft.AspNetCore.Mvc.ResponseCacheLocation.None
+    }));
 builder.Services.AddSingleton<IDatabaseExceptionMapper, DatabaseExceptionMapper>();
 builder.Services.AddSingleton<IDatabaseOperationRunner, DatabaseOperationRunner>();
 builder.Services.AddSingleton<IApplicationTime, ApplicationTime>();
@@ -94,6 +122,7 @@ var authenticationBuilder = builder.Services
         options.DefaultScheme = CookieAuthenticationDefaults.AuthenticationScheme;
         options.DefaultAuthenticateScheme = CookieAuthenticationDefaults.AuthenticationScheme;
         options.DefaultSignInScheme = CookieAuthenticationDefaults.AuthenticationScheme;
+        options.DefaultForbidScheme = CookieAuthenticationDefaults.AuthenticationScheme;
         options.DefaultChallengeScheme = oidcOptions.Enabled ? OpenIdConnectDefaults.AuthenticationScheme : CookieAuthenticationDefaults.AuthenticationScheme;
     })
     .AddCookie(options =>
@@ -101,10 +130,31 @@ var authenticationBuilder = builder.Services
         options.Events.OnValidatePrincipal = LocalSessionValidator.ValidateAsync;
         options.LoginPath = "/account/login";
         options.LogoutPath = "/account/logout";
-        options.AccessDeniedPath = "/account/login";
+        options.Events.OnRedirectToAccessDenied = context =>
+        {
+            context.Response.StatusCode = StatusCodes.Status403Forbidden;
+            return Task.CompletedTask;
+        };
         options.Cookie.HttpOnly = true;
         options.Cookie.SameSite = SameSiteMode.Lax;
         options.Cookie.SecurePolicy = CookieSecurePolicy.Always;
+    })
+    .AddCookie(LocalSessionValidator.PendingScheme, options =>
+    {
+        options.Events.OnValidatePrincipal = LocalSessionValidator.ValidateAsync;
+        options.LoginPath = "/account/login";
+        options.ExpireTimeSpan = LocalSessionValidator.EnrollmentLifetime;
+        options.SlidingExpiration = false;
+        options.Cookie.HttpOnly = true;
+        options.Cookie.SameSite = SameSiteMode.Lax;
+        options.Cookie.SecurePolicy = CookieSecurePolicy.Always;
+    });
+
+builder.Services.AddOptions<CookieAuthenticationOptions>(LocalSessionValidator.PendingScheme)
+    .Configure<IOptions<ApplicationOptions>>((options, applicationOptions) =>
+    {
+        var path = ApplicationOptions.NormalizePathBase(applicationOptions.Value.PathBase);
+        options.Cookie.Path = string.IsNullOrEmpty(path) ? "/" : path;
     });
 
 builder.Services
@@ -136,7 +186,9 @@ if (oidcOptions.Enabled)
         options.RequireHttpsMetadata = oidcOptions.RequireHttpsMetadata;
         options.ResponseType = "code";
         options.UsePkce = true;
-        options.SaveTokens = true;
+        options.SaveTokens = false;
+        options.TokenValidationParameters.AuthenticationType = OpenIdConnectDefaults.AuthenticationScheme;
+        options.TokenValidationParameters.ValidateIssuer = true;
         options.GetClaimsFromUserInfoEndpoint = true;
 
         options.Scope.Clear();
@@ -147,8 +199,10 @@ if (oidcOptions.Enabled)
 
         options.Events.OnTokenValidated = context =>
         {
-            if (context.Principal?.Identity is not ClaimsIdentity identity)
+            if (context.Principal?.Identity is not ClaimsIdentity identity
+                || !SignInIdentity.BindValidatedToken(context, oidcOptions))
             {
+                context.Fail("Invalid OIDC identity.");
                 return Task.CompletedTask;
             }
 
@@ -227,25 +281,16 @@ if (oidcOptions.Enabled)
 
         options.Events.OnTicketReceived = async context =>
         {
+            await context.HttpContext.SignOutAsync(LocalSessionValidator.PendingScheme);
             try
             {
-                var role = context.Principal?.FindFirst(ClaimTypes.Role)?.Value;
-                var actorType = string.Equals(role, adminRoleName, StringComparison.OrdinalIgnoreCase)
+                var actorType = context.Principal?.IsInRole(adminRoleName) == true
                     ? "admin"
-                    : string.Equals(role, userRoleName, StringComparison.OrdinalIgnoreCase)
+                    : context.Principal?.IsInRole(userRoleName) == true
                         ? "user"
                         : "oidc-user";
 
-                var actor = context.Principal?.FindFirst("preferred_username")?.Value
-                    ?? context.Principal?.FindFirst("email")?.Value
-                    ?? context.Principal?.FindFirst(ClaimTypes.Email)?.Value
-                    ?? context.Principal?.FindFirst("upn")?.Value
-                    ?? context.Principal?.FindFirst("unique_name")?.Value
-                    ?? context.Principal?.FindFirst("name")?.Value
-                    ?? context.Principal?.FindFirst(ClaimTypes.Name)?.Value
-                    ?? context.Principal?.Identity?.Name
-                    ?? context.Principal?.FindFirst("oid")?.Value
-                    ?? "unknown";
+                var actor = context.Principal is { } principal ? SignInIdentity.GetOwnerKey(principal) ?? "unknown" : "unknown";
 
                 var auditLogger = context.HttpContext.RequestServices.GetService<IAuditLogger>();
                 var usageMetricsService = context.HttpContext.RequestServices.GetService<IUsageMetricsService>();
@@ -254,28 +299,7 @@ if (oidcOptions.Enabled)
                     return;
                 }
 
-                if (oidcOptions.LogTokensForTroubleshooting)
-                {
-                    var idToken = context.Properties?.GetTokenValue("id_token") ?? "(missing)";
-                    var accessToken = context.Properties?.GetTokenValue("access_token") ?? "(missing)";
-                    var refreshToken = context.Properties?.GetTokenValue("refresh_token") ?? "(missing)";
-
-                    await auditLogger.LogAsync(
-                        actorType,
-                        actor,
-                        "oidc.login.success",
-                        true,
-                        details: $"OIDC login succeeded. role={role ?? "(none)"}. id_token={idToken}; access_token={accessToken}; refresh_token={refreshToken}");
-                }
-                else
-                {
-                    await auditLogger.LogAsync(
-                        actorType,
-                        actor,
-                        "oidc.login.success",
-                        true,
-                        details: $"OIDC login succeeded. role={role ?? "(none)"}.");
-                }
+                await auditLogger.LogAsync(actorType, actor, "oidc.login.success", true, details: "sign-in-completed");
 
                 if (usageMetricsService is not null)
                 {
@@ -302,12 +326,14 @@ if (oidcOptions.Enabled)
                         "unknown",
                         "oidc.login.failed",
                         false,
-                        details: context.Exception?.Message ?? "OIDC authentication failed.");
+                        details: "authentication-failed");
                 }
             }
             catch
             {
             }
+            context.HandleResponse();
+            context.Response.StatusCode = StatusCodes.Status401Unauthorized;
         };
 
         options.Events.OnRemoteFailure = async context =>
@@ -322,12 +348,14 @@ if (oidcOptions.Enabled)
                         "unknown",
                         "oidc.login.failed",
                         false,
-                        details: context.Failure?.Message ?? "OIDC remote failure.");
+                        details: "remote-failure");
                 }
             }
             catch
             {
             }
+            context.HandleResponse();
+            context.Response.StatusCode = StatusCodes.Status401Unauthorized;
         };
     });
 }
@@ -369,6 +397,7 @@ builder.Services.AddSingleton<Fido2NetLib.IFido2>(serviceProvider =>
     });
 });
 builder.Services.AddScoped<IPasskeyService, PasskeyService>();
+builder.Services.AddScoped<LegacyAccessService>();
 builder.Services.AddSingleton<IPasswordCryptoService, PasswordCryptoService>();
 builder.Services.AddSingleton<IAccessCodeService, AccessCodeService>();
 builder.Services.AddSingleton<ITotpService, TotpService>();
@@ -376,6 +405,10 @@ builder.Services.AddSingleton<IAuditLogger, AuditLogger>();
 builder.Services.AddHostedService<ExpiredShareCleanupService>();
 
 var app = builder.Build();
+if (await StorageMaintenance.TryRunAsync(args, app.Services, app.Configuration))
+{
+    return;
+}
 var runtimeApplicationOptions = app.Services.GetRequiredService<IOptions<ApplicationOptions>>().Value;
 var normalizedPathBase = ApplicationOptions.NormalizePathBase(runtimeApplicationOptions.PathBase);
 var startupLogger = app.Services.GetRequiredService<ILoggerFactory>().CreateLogger("Startup");
@@ -384,7 +417,7 @@ var runtimeDatabaseResilienceOptions = app.Services.GetRequiredService<IOptions<
 var storageBackend = StorageOptions.NormalizeBackend(runtimeStorageOptions.Backend);
 
 startupLogger.LogInformation(
-    "Storage backend {StorageBackend} configured. Database operations will use up to {MaxAttempts} attempts with {DelayMilliseconds} ms delay between attempts.",
+    "Storage backend {StorageBackend} configured. Database reads will use up to {MaxAttempts} attempts with {DelayMilliseconds} ms delay between attempts.",
     storageBackend,
     Math.Max(1, runtimeDatabaseResilienceOptions.MaxAttempts),
     Math.Max(0, runtimeDatabaseResilienceOptions.DelayMilliseconds));
@@ -399,8 +432,9 @@ try
 }
 catch (DatabaseOperationException exception)
 {
-    startupLogger.LogCritical(exception, "Database startup failed for backend {StorageBackend}. {DiagnosticMessage}", storageBackend, exception.DiagnosticMessage);
-    throw;
+    startupLogger.LogCritical("Database startup failed for backend {StorageBackend}. {Reason}", storageBackend, exception.UserMessage);
+    Environment.ExitCode = 1;
+    return;
 }
 
 var forwardedHeadersProxyOptions = app.Services.GetRequiredService<IOptions<ForwardedHeadersProxyOptions>>().Value;
@@ -457,7 +491,7 @@ app.Use(async (context, next) =>
     context.Response.Headers["Content-Security-Policy"] = "default-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'";
     context.Response.Headers["X-Frame-Options"] = "DENY";
     context.Response.Headers["X-Content-Type-Options"] = "nosniff";
-    context.Response.Headers["Referrer-Policy"] = "strict-origin-when-cross-origin";
+    context.Response.Headers["Referrer-Policy"] = "no-referrer";
 
     await next();
 });

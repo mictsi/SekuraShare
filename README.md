@@ -2,10 +2,10 @@
 
 [![Build](https://github.com/mictsi/SekuraShare/actions/workflows/build.yml/badge.svg)](https://github.com/mictsi/SekuraShare/actions/workflows/build.yml)
 
-[SekuraShare 0.8.0](docs/RELEASE_NOTES.md#v080) is a secure exchange app built with ASP.NET Core (.NET 10 LTS). It runs two external-facing workflows behind one authenticated admin console:
+[SekuraShare 0.9.0](docs/RELEASE_NOTES.md#v090) is a secure exchange app built with ASP.NET Core (.NET 10 LTS). It runs two external-facing workflows behind one authenticated admin console:
 
 - **Secure shares** — hand a password or other sensitive text to a recipient without leaving it in email, chat, or shared documents. An app user creates a share with a recipient, secret text, optional instructions, and an expiration time. The app generates a unique access link and a separate `10`-character one-time access code, so the link and code can be delivered through different channels. Recipients open the link, confirm their email, and enter the access code before the secret is shown. The first successful retrieval removes the stored secret and code hash. Save the secret before closing or refreshing the page.
-- **Information requests** — collect information *back* from an external partner. App users create a request from the information-request console; the partner uses a secure link and a `15`-character access code to submit or update information until expiration. Reopening a submitted request prompts the partner to update it; a protected response is decrypted once in the browser and can be re-saved without re-entering the extra password during that page session.
+- **Information requests** — collect information *back* from an external partner. App users create a request from the information-request console; the partner uses a secure link and a `15`-character access code to submit or update information until expiration. After verification, partners can unlock and edit protected responses. **Needs review** tracks new and revised submissions until the requester or an administrator marks that version reviewed.
 
 After sign-in, `/Dashboard` opens a two-card start page for `Secure shares` and `Information requests`. For higher-sensitivity secrets or responses, optional browser-side extra-password encryption stores only an encrypted payload on the server.
 
@@ -40,9 +40,13 @@ A full inventory is in [docs/FEATURES.md](docs/FEATURES.md). In brief:
 - `docs/RELEASE_NOTES.md` — consolidated release notes
 - `docs/flowDiagram.md` — user flow diagram
 
-## Upgrading an existing installation
+## Upgrading to 0.9.0
 
-Back up the database before upgrading. Apply the pending migrations for SQLite, SQL Server or PostgreSQL before serving traffic. Keep the existing encryption passphrase, public URL and passkey domain so existing links, encrypted values and passkeys continue to work. Review the [storage upgrade notes](docs/RELEASE_NOTES.md#v080) before starting the new version.
+If you use 0.7.0 or earlier, read the [0.8.0 migration notes](docs/RELEASE_NOTES.md#v080) first. They cover the application rename, storage changes and encryption upgrade. Follow the [0.9.0 checklist](docs/RELEASE_NOTES.md#v090) before starting the new version.
+
+Back up the database, stop older writers and apply migrations through `ReviewState` on every backend. Keep the existing encryption passphrase, public URL and passkey domain. Review [identity changes](SekuraShare/README.md#identity-changes-for-upgrades) and [retention settings](SekuraShare/CONFIGURATION.md#logging-and-retention) before starting. Check existing Entra invitations and unresolved owners under **Users → Review legacy access**. Old encrypted entries remain readable subject to access and expiration rules.
+
+Use HTTPS and a browser with JavaScript and Web Crypto. Share creation and response editing depend on browser scripts. A retrieval requires a successful readiness check. The server releases a share only once, even if delivery fails. Send the link-only invitation, code and optional extra password separately.
 
 ## Quick start
 
@@ -64,7 +68,7 @@ On Windows use `./start-win.ps1` (`-EnvFile .env.prod` to override the default `
 
 ## Run with Docker
 
-`start-docker.sh` builds the image and manages the container through Docker Compose (`docker-compose.yml`). The container runs as a non-root user and stores the SQLite database in a named volume (`sekurashare-data`).
+`start-docker.sh` uses Docker Compose with raw env-file support. The non-root container stores SQLite in `sekurashare-data` and ASP.NET Core session keys in `sekurashare-keys`. Use the same key storage on all replicas of one deployment.
 
 Copy the template, fill in the secrets, and start:
 
@@ -76,13 +80,13 @@ dotnet run --project ./SekuraShare -- hash-admin-password --password '<password>
 
 ./start-docker.sh start        # build image + run container on port 8080
 ./start-docker.sh stop         # stop the container
-./start-docker.sh clean        # remove container + image, keep data volume
-./start-docker.sh clean --all  # also remove the data volume (deletes the database)
+./start-docker.sh clean        # remove container + image, keep both volumes
+./start-docker.sh clean --all  # also delete the database and session keys
 ```
 
-For containers, set `SqliteStorage__ConnectionString=Data Source=/app/data/sekurashare.db` (the named volume) and leave `ASPNETCORE_URLS` commented — the image binds port 8080 itself. Alternatively, export just `AdminAuth__PasswordHash` and `Encryption__Passphrase` in the shell and skip the file — the container then runs on image defaults. A legacy `.env.docker` file is still read and overrides `.env.prod`.
+Leave `SqliteStorage__ConnectionString` and `ASPNETCORE_URLS` unset for the image defaults of `/app/data/sekurashare.db` and port 8080. Before replacing an older container, verify its populated database is on the mounted volume and back it up. Alternatively, export just `AdminAuth__PasswordHash` and `Encryption__Passphrase` in the shell and skip the file — the container then runs on image defaults. A legacy `.env.docker` file is still read and overrides `.env.prod`.
 
-Set `SEKURASHARE_PORT` to publish a different host port. When running behind a reverse proxy, configure the `ForwardedHeaders` section so audit logs record real client IPs (see [SekuraShare/CONFIGURATION.md](SekuraShare/CONFIGURATION.md)).
+Set `SEKURASHARE_PORT` to publish a different host port. When running behind a reverse proxy, configure trusted sources under `ForwardedHeaders` for client IP checks (see [SekuraShare/CONFIGURATION.md](SekuraShare/CONFIGURATION.md)).
 
 For full configuration and usage instructions, see:
 
@@ -111,7 +115,7 @@ dotnet run --project ./SekuraShare -- hash-admin-password --password '<password>
 
 Paste the output into `AdminAuth:PasswordHash`. Cleartext `AdminAuth:Password` is no longer supported.
 
-The full admin authentication configuration is documented in `SekuraShare/README.md`.
+The hash remains required at startup. An empty local user directory uses it to create the initial administrator. Manage subsequent password changes in **My profile** or **Users**. Restarting preserves account changes and deletion while the directory remains populated. Keep another enabled administrator for recovery.
 
 ## Security hardening
 
@@ -132,12 +136,7 @@ See [SekuraShare/CONFIGURATION.md](SekuraShare/CONFIGURATION.md) for details.
 
 ## Azure App Service deployment script
 
-A helper script is available at `scripts/deploy-appservice.ps1` to:
-
-- Create/update resource group
-- Create/update Linux App Service plan and Web App
-- Push the `.env.prod` settings as App Service application settings
-- Publish and deploy the app package
+Configure **external SQL Server or PostgreSQL** before using `scripts/deploy-appservice.ps1`. Back up and migrate existing SQLite data first. The script refuses a live SQLite configuration and validates the published ZIP before making Azure changes. It creates or updates the Linux resources, applies settings and deploys without cleaning the target. See the [production guide](SekuraShare/CONFIGURATION.md) for recovery, upgrade and key storage procedures.
 
 By default, the script reads `.env.prod` (override with `-EnvFile`) and pushes every `Section__Key=value` entry to App Service. The script also sets App Service-specific runtime values such as the environment, port binding, and startup command.
 

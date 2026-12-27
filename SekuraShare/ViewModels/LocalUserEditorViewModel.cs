@@ -8,6 +8,7 @@ public class LocalUserEditorViewModel
     public string Username { get; set; } = string.Empty;
     public string DisplayName { get; set; } = string.Empty;
     public string Email { get; set; } = string.Empty;
+    public string? VerifiedNotificationEmail { get; set; }
     public IReadOnlyCollection<string> AvailableRoles { get; set; } = Array.Empty<string>();
     public string[] SelectedRoles { get; set; } = [];
     public bool IsDisabled { get; set; }
